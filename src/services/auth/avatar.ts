@@ -106,6 +106,6 @@ export class AvatarService {
     }
     
     // Fallback to generated avatar
-    return `https://readdy.ai/api/search-image?query=anime%20character%20avatar%2C%20friendly%20face%2C%20${userId || 'user'}%2C%20simple%20background%2C%20portrait&width=150&height=150&seq=avatar-${userId || 'default'}&orientation=squarish`
+    return `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(userId || 'user')}`
   }
 }

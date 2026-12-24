@@ -5,8 +5,9 @@ import { queryClient } from '../../utils/query';
 import { queryKeys } from '../../hooks/queryKeys';
 import { AnimeService } from '../../services/anime';
 import { getProxiedImageUrl, getDirectImageUrl } from '../../utils/media/imageProxy';
-import { useWatchlist } from '../../hooks/user/watchlist';
-import { useFavorites } from '../../hooks/user/favorites';
+import { useWatchlistActions } from '../../hooks/user/watchlist';
+import { useFavoriteActions } from '../../hooks/user/favorites';
+import { useIsInWatchlist, useIsFavorite } from '../../stores/userStatusStore';
 import { useUserAnimeProgress } from '../../hooks/user';
 
 // Interfaces for type safety
@@ -46,8 +47,8 @@ const debounce = <F extends (...args: any[]) => void>(func: F, wait: number) => 
 };
 
 const AnimeCard = React.memo(function AnimeCard(props: AnimeCardProps) {
-  const { watchlist, addToWatchlist, removeFromWatchlist } = useWatchlist();
-  const { favorites, addToFavorites, removeFromFavorites } = useFavorites();
+  const { addToWatchlist, removeFromWatchlist } = useWatchlistActions();
+  const { addToFavorites, removeFromFavorites } = useFavoriteActions();
   const { getProgress } = useUserAnimeProgress();
 
   const [isHovered, setIsHovered] = useState(false);
@@ -60,14 +61,8 @@ const AnimeCard = React.memo(function AnimeCard(props: AnimeCardProps) {
   const navigate = useNavigate();
   const location = useLocation();
 
-
-  const isInWatchlist = useMemo(() => {
-    return user ? watchlist.some((item: any) => item.id === props._id) : false;
-  }, [watchlist, props._id, user]);
-
-  const isFavorite = useMemo(() => {
-    return user ? favorites.some((item: any) => item.id === props._id) : false;
-  }, [favorites, props._id, user]);
+  const isInWatchlist = useIsInWatchlist(props._id);
+  const isFavorite = useIsFavorite(props._id);
 
   const isInWatchlistRef = useRef(isInWatchlist);
   isInWatchlistRef.current = isInWatchlist;
@@ -163,24 +158,8 @@ const AnimeCard = React.memo(function AnimeCard(props: AnimeCardProps) {
 
   // Memoize detailed description
   const getDetailedDescription = useMemo(() => {
-    const baseDescription =
-      props.description ||
-      `Experience the captivating world of ${props.title}, a masterful ${props.genres
-        .join(', ')
-        .toLowerCase()} anime that showcases exceptional storytelling and stunning animation.`;
-
-    const additionalInfo = [
-      `This ${props.totalEpisodes}-episode series has garnered critical acclaim with a rating of ${props.rating}/10.`,
-      `Set in a beautifully crafted world, the story explores themes of ${props.genres
-        .slice(0, 2)
-        .join(' and ')
-        .toLowerCase()}.`,
-      `Released in ${props.year || 'recent years'}, this anime has become a beloved addition to the genre.`,
-      `With its unique blend of ${props.genres.slice(-2).join(' and ').toLowerCase()}, it offers viewers an unforgettable journey.`,
-    ];
-
-    return baseDescription + ' ' + additionalInfo.join(' ');
-  }, [props.description, props.title, props.genres, props.totalEpisodes, props.rating, props.year]);
+    return props.description?.trim() || 'No synopsis available.';
+  }, [props.description]);
 
   // Optimize badge rendering
   const badges: { label: string; className: string }[] = [];

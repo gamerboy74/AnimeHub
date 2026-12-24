@@ -4,7 +4,7 @@ import { closeBrowser } from "../../server/services/queue.js";
 async function runTest() {
   console.log("🚀 Testing updated Re:ANIME scraper with Cloudflare persistence & Turnstile auto-solve...");
   
-  const animeTitle = "Classroom of the Elite Season 3";
+  const animeTitle = "Naruto";
   const episodeNumber = 1;
   
   try {

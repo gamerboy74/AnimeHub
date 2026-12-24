@@ -98,15 +98,24 @@ axios.defaults.httpsAgent = new https.Agent({
   maxSockets: 50,
 });
 
-// General API rate limit
-app.use("/api", rateLimiter.middleware(60_000, 60)); // 60 requests per minute
-
-// Image Proxy route - higher rate limit since pages load many images
-app.use("/api/image-proxy", rateLimiter.middleware(60_000, 200));
+// API rate limits:
+// 1. Admin & Scheduler get dedicated high-capacity buckets for batch operations
+app.use("/api/admin", rateLimiter.middleware(60_000, 600));    // 600 req/min for admin panel
+app.use("/api/scheduler", rateLimiter.middleware(60_000, 300)); // 300 req/min for scheduler
+app.use("/api/image-proxy", rateLimiter.middleware(60_000, 300));
 app.use("/api/image-proxy", imageProxyRouter);
 
-// Stricter rate limiting for scraper endpoints
-app.use("/api/scrape", rateLimiter.middleware(60_000, 10)); // 10 requests per minute
+// 2. Public / general API rate limiter — exclude admin, scheduler, and image-proxy paths
+app.use("/api", (req, res, next) => {
+  const p = req.path || '';
+  if (p.startsWith('/admin') || p.startsWith('/scheduler') || p.startsWith('/image-proxy')) {
+    return next();
+  }
+  return rateLimiter.middleware(60_000, 120)(req, res, next);
+});
+
+// Stricter rate limiting for public scraper endpoints
+app.use("/api/scrape", rateLimiter.middleware(60_000, 30));
 
 // Performance metrics collector
 app.use("/api/perf-metrics", perfMetricsRouter);
@@ -120,10 +129,13 @@ app.get("/api/health", getDetailedHealthHandler(supabase, redis));
 // IMPORTANT: Public routers MUST come before admin-protected routers.
 app.use("/api", resolverRouter);          // Public: /api/resolve-*, /api/video-embed, etc.
 app.use("/api/anime", animeRouter);       // Public: /api/anime/* browsing endpoints
-app.use("/api", adminRouter);             // Admin: /api/add-scraped-episode, etc.
-app.use("/api/admin", adminRouter);       // Admin: /api/admin/* CRUD (anime, episodes, requests)
-app.use("/api/scheduler", schedulerRouter); // Admin-only scheduler control
-app.use("/api/admin", schedulerRouter);   // Admin: /api/admin/maintenance/scrape-sequential
+// Admin router mounted at BOTH paths:
+//   /api/admin/* → used by admin panel UI (anime CRUD, episode CRUD, requests)
+//   /api/*       → used by legacy scraper components (/api/add-scraped-episode, /api/start-large-scrape, etc.)
+app.use("/api/admin", adminRouter);
+app.use("/api", adminRouter);
+app.use("/api/scheduler", schedulerRouter); // EpisodeScheduler.tsx: /api/scheduler/status|run|toggle
+app.use("/api/admin", schedulerRouter);   // Admin: /api/admin/maintenance/scrape-sequential + all scheduler sub-paths
 app.use("/api", scrapersRouter);          // Admin-only scraper endpoints
 
 // Error handling middleware (must be after all routes)
@@ -145,6 +157,11 @@ const server = app.listen(PORT, async () => {
     console.error('❌ Failed to initialize production scheduler:', err.message);
   }
 });
+
+// Configure Node HTTP Server Sockets for long-running scraper requests
+server.keepAliveTimeout = 65000; // 65 seconds
+server.headersTimeout = 66000;   // 66 seconds
+server.timeout = 300000;         // 5 minutes for heavy Playwright scraping jobs
 
 // Graceful Shutdown Handler
 async function gracefulShutdown(signal) {

@@ -273,7 +273,16 @@ router.get(
       // This completely saves DB overhead compared to firing N parallel table scans!
       for (let i = 0; i < validCandidates.length; i++) {
         const candidate = validCandidates[i];
-        const escapedBase = candidate.replace(/[%_]/g, "\\$&");
+        // PostgREST's .or() filter parser treats ":", "," and "(" as syntax delimiters.
+        // Strip them from the search value so the query doesn't fail to parse.
+        const sanitized = candidate
+          .replace(/[:%,()]/g, ' ')  // replace PostgREST special chars with space
+          .replace(/\s+/g, ' ')      // collapse multiple spaces
+          .trim();
+
+        if (sanitized.length < 3) continue; // skip if too short after sanitization
+
+        const escapedBase = sanitized.replace(/[%_]/g, '\\$&');
 
         const { data, error } = await supabase
           .from("anime")

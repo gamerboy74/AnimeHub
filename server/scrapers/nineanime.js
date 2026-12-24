@@ -2361,42 +2361,46 @@ export class NineAnimeScraperService {
         episodeData.videoUrl
       );
 
-      // Check if a stub already exists (from Jikan import) — if so, only update video_url
+      // Determine incoming video servers list
+      let incomingServers = [];
+      if (Array.isArray(episodeData.servers) && episodeData.servers.length > 0) {
+        incomingServers = episodeData.servers;
+      } else if (Array.isArray(episodeData.videoServers) && episodeData.videoServers.length > 0) {
+        incomingServers = episodeData.videoServers;
+      } else if (Array.isArray(episodeData.video_servers) && episodeData.video_servers.length > 0) {
+        incomingServers = episodeData.video_servers;
+      } else if (Array.isArray(episodeData.sources) && episodeData.sources.length > 0) {
+        incomingServers = episodeData.sources.map(s => ({
+          name: s.label || s.name || "Server 1",
+          url: s.iframeUrl || s.url || s.playableUrl || episodeData.videoUrl,
+          lang: s.lang || "sub"
+        }));
+      } else if (episodeData.videoUrl) {
+        incomingServers = [{ name: "Server 1", url: episodeData.videoUrl, lang: "sub" }];
+      }
+
+      // Check if episode already exists in DB
       const { data: existing } = await supabase
         .from("episodes")
-        .select("id, title, description, thumbnail_url")
+        .select("id, title, description, thumbnail_url, video_servers")
         .eq("anime_id", episodeData.animeId)
         .eq("episode_number", episodeData.episodeNumber)
         .maybeSingle();
 
+      const existingServers = Array.isArray(existing?.video_servers) ? existing.video_servers : [];
+      const newUrls = new Set(incomingServers.map(s => s.url));
+      const preservedServers = existingServers.filter(s => !newUrls.has(s.url));
+      const finalMergedServers = [...preservedServers, ...incomingServers];
+
       if (existing) {
-        // Stub exists — only update video_url and duration, preserve title/description/thumbnail
-        console.log(`💾 Updating existing episode stub (keeping title: "${existing.title}")`);
-
-        let mergedServers = [{ name: "Server 1", url: episodeData.videoUrl, lang: "sub" }];
-        try {
-          const { data: currentEp } = await supabase
-            .from("episodes")
-            .select("video_servers")
-            .eq("id", existing.id)
-            .single();
-
-          if (currentEp && Array.isArray(currentEp.video_servers)) {
-            // Filter out any existing server with the same URL to prevent duplicates
-            const otherServers = currentEp.video_servers.filter(
-              s => s.url !== episodeData.videoUrl
-            );
-            mergedServers = [...otherServers, ...mergedServers];
-          }
-        } catch (dbErr) {
-          console.warn("⚠️ Failed to merge existing video servers:", dbErr.message);
-        }
+        // Stub exists — update video_url, duration, and merged video_servers
+        console.log(`💾 Updating existing episode stub (keeping title: "${existing.title}", servers: ${finalMergedServers.length})`);
 
         const { error } = await supabase
           .from("episodes")
           .update({
-            video_url: episodeData.videoUrl,
-            video_servers: mergedServers,
+            video_url: episodeData.videoUrl || finalMergedServers[0]?.url,
+            video_servers: finalMergedServers,
             duration: normalizeDuration(episodeData.duration),
           })
           .eq("id", existing.id);
@@ -2409,22 +2413,22 @@ export class NineAnimeScraperService {
         return { success: true };
       }
 
-      // No existing stub — insert full record
+      // No existing stub — insert full record with preserved/merged servers
       const dataToSave = {
         anime_id: episodeData.animeId,
         episode_number: episodeData.episodeNumber,
         title: episodeData.title,
-        video_url: episodeData.videoUrl,
-        video_servers: [{ name: "Server 1", url: episodeData.videoUrl }],
+        video_url: episodeData.videoUrl || finalMergedServers[0]?.url,
+        video_servers: finalMergedServers,
         thumbnail_url: episodeData.thumbnailUrl,
         duration: normalizeDuration(episodeData.duration),
         description: episodeData.description,
-        created_at: episodeData.createdAt.toISOString(),
+        created_at: episodeData.createdAt ? (episodeData.createdAt.toISOString ? episodeData.createdAt.toISOString() : episodeData.createdAt) : new Date().toISOString(),
       };
 
       console.log(
-        "💾 DEBUG: Inserting new episode:",
-        JSON.stringify(dataToSave, null, 2)
+        "💾 DEBUG: Inserting new episode with servers:",
+        JSON.stringify(dataToSave.video_servers, null, 2)
       );
 
       const { error } = await supabase

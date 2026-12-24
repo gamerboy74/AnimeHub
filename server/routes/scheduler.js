@@ -15,6 +15,7 @@ router.use(requireAdmin);
 // ─── Production Scheduler API endpoints ───────────────────────────────────────────
 router.get('/status', async (req, res) => {
   try {
+    const rateLimitStatus = await stateManager.getRateLimitStatus(30);
     if (!redisClient.isOpen) {
       return res.json({
         success: true,
@@ -24,8 +25,8 @@ router.get('/status', async (req, res) => {
         nextRun: null,
         checkIntervalHours: 6,
         maxConcurrent: 4,
-        rateLimit: 30,
-        scrapedThisHour: 0,
+        rateLimit: rateLimitStatus.limit,
+        scrapedThisHour: rateLimitStatus.used,
         lastResults: null,
         redisOffline: true,
         queue: { waiting: 0, active: 0, completed: 0, failed: 0, delayed: 0, paused: 0, stats: {} }
@@ -35,6 +36,7 @@ router.get('/status', async (req, res) => {
     res.json({ success: true, ...status });
   } catch (err) {
     console.warn('⚠️ Fallback status triggered:', err.message);
+    const rateLimitStatus = await stateManager.getRateLimitStatus(30).catch(() => ({ limit: 30, used: 0 }));
     res.json({
       success: true,
       enabled: productionScheduler.enabled,
@@ -43,8 +45,8 @@ router.get('/status', async (req, res) => {
       nextRun: null,
       checkIntervalHours: 6,
       maxConcurrent: 4,
-      rateLimit: 30,
-      scrapedThisHour: 0,
+      rateLimit: rateLimitStatus.limit,
+      scrapedThisHour: rateLimitStatus.used,
       lastResults: null,
       redisOffline: true,
       queue: { waiting: 0, active: 0, completed: 0, failed: 0, delayed: 0, paused: 0, stats: {} }
@@ -62,8 +64,8 @@ router.post('/run', async (req, res) => {
       return res.status(409).json({ success: false, error: 'Scheduler is already running' });
     }
 
-    // Trigger episode enqueueing manually
-    productionScheduler.enqueueNewEpisodes().catch(err =>
+    // Trigger episode check manually
+    productionScheduler.runEpisodeCheck().catch(err =>
       console.error('Manual scheduler run error:', err)
     );
 
@@ -115,17 +117,14 @@ router.get('/queue/stats', async (req, res) => {
 
 router.get('/rate-limit', async (req, res) => {
   try {
+    const status = await stateManager.getRateLimitStatus(30);
     if (!redisClient.isOpen) {
       return res.json({
         success: true,
         redisOffline: true,
-        used: 0,
-        limit: 30,
-        remaining: 30,
-        resetIn: 0
+        ...status
       });
     }
-    const status = await stateManager.getRateLimitStatus(30);
     res.json({ success: true, ...status });
   } catch (err) {
     res.json({
@@ -172,7 +171,7 @@ router.post('/reset-metrics', async (req, res) => {
   try {
     await stateManager.clearScraperStats();
     await stateManager.clearLogs();
-    
+
     // Clear the in-memory notfound scraper cache
     try {
       cacheInvalidatePattern('notfound:');

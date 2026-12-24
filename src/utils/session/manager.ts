@@ -31,15 +31,15 @@ class SessionManager {
   private constructor() {
     this.initialize()
 
-    // Safety net: if initialize() hangs for any reason, unblock the UI after 10s
+    // Safety net: if initialize() hangs for any reason, unblock the UI after 5s
     setTimeout(() => {
       if (this.state.loading) {
-        console.warn('SessionManager: Loading timeout reached, forcing loading to false')
+        console.log('SessionManager: Session check timed out, continuing without auth')
         this.state.loading = false
         this.state.isInitialized = true
         this.notifyListeners()
       }
-    }, 10000)
+    }, 5000)
   }
 
   static getInstance(): SessionManager {
@@ -84,6 +84,13 @@ class SessionManager {
         console.log('SessionManager: Auth state changed:', event)
 
         if (session?.user) {
+          // Keep in-memory access token fresh
+          if (session.access_token) {
+            import('../api/client').then(({ setCachedAccessToken }) => {
+              setCachedAccessToken(session.access_token, session.expires_at ? session.expires_at * 1000 : undefined);
+            }).catch(() => {});
+          }
+
           const currentId = this.state.user?.id
           const newId = session.user.id
 
@@ -109,8 +116,12 @@ class SessionManager {
             this.state.isInitialized = true
             this.notifyListeners()
           }
-        } else {
-          // Logged out
+        } else if (event === 'SIGNED_OUT') {
+          // Explicitly signed out
+          console.log('SessionManager: User explicitly signed out.')
+          import('../api/client').then(({ setCachedAccessToken }) => {
+            setCachedAccessToken(null);
+          }).catch(() => {});
           this.state.user = null
           this.state.lastChecked = Date.now()
           this.state.loading = false
@@ -118,6 +129,15 @@ class SessionManager {
           this.clearUserData()
           this.notifyListeners()
           this.notifyAuthChangeListeners(null)
+        } else {
+          // Transient state during multi-tab lock handover, background tab switch, or refresh
+          // DO NOT wipe the user or cut the session!
+          console.log('SessionManager: Non-signout event with null session, preserving session state:', event)
+          if (!this.state.user) {
+            this.state.loading = false
+            this.state.isInitialized = true
+            this.notifyListeners()
+          }
         }
       })
       this.authSubscription = data.subscription
@@ -328,6 +348,10 @@ class SessionManager {
 
   getCurrentState(): SessionState {
     return { ...this.state }
+  }
+
+  getState(): SessionState {
+    return this.getCurrentState()
   }
 
   isSessionValid(): boolean {

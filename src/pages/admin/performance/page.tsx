@@ -128,8 +128,8 @@ export default function PerformanceDashboard() {
                   Performance Dashboard
                 </h1>
               </div>
-              <p className="text-slate-600">
-                Real-time monitoring of Web Vitals, Service Worker metrics, and system performance
+              <p className="text-slate-500 text-sm">
+                Web Vitals, service worker metrics, and system performance
               </p>
             </div>
             

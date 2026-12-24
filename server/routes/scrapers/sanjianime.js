@@ -216,6 +216,19 @@ router.post("/batch-scrape-sanjianime-episodes-stream", async (req, res) => {
     res.setHeader("X-Accel-Buffering", "no");
     res.flushHeaders();
 
+    let isAborted = false;
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(": keep-alive\n\n");
+        if (typeof res.flush === "function") res.flush();
+      } catch (_) {}
+    }, 12000);
+
+    req.on("close", () => {
+      isAborted = true;
+      clearInterval(heartbeat);
+    });
+
     console.log(
       `🎬 Streaming Sanji Anime batch scrape for ${episodeNumbers.length} episodes: "${animeTitle}"`
     );
@@ -379,6 +392,10 @@ router.post("/batch-scrape-sanjianime-episodes-stream", async (req, res) => {
 
     let consecutiveFailures = 0;
     for (let i = 0; i < epsToScrape.length; i++) {
+      if (isAborted) {
+        console.log("🛑 Client disconnected from SanjiAnime batch scrape");
+        break;
+      }
       const episodeNumber = epsToScrape[i];
 
       try {
@@ -562,8 +579,10 @@ router.post("/batch-scrape-sanjianime-episodes-stream", async (req, res) => {
         successRate,
       })}\n\n`
     );
+    clearInterval(heartbeat);
     res.end();
   } catch (error) {
+    clearInterval(heartbeat);
     console.error("❌ Batch scrape Sanji Anime error:", error);
     if (!res.headersSent) {
       res.status(500).json({ success: false, error: error.message });

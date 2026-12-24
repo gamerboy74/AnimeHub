@@ -5,21 +5,9 @@ import { spawn } from "child_process";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { chromium } from "playwright-extra";
-
-export function getCoreTitle(title) {
-  if (!title) return "";
-  return title
-    .toLowerCase()
-    .replace(/(?:season\s*\d+|s\d+|\d+(?:nd|rd|th|st)?\s*season|\d+(?:nd|rd|th|st)?\s*sseason)/gi, "")
-    .replace(/\b(?:movie|film|ova|ona|special|part)\b\s*\d*/gi, "")
-    .replace(/\b(?:i{1,3}|iv|v|vi{1,3}|ix|x)\b\s*$/i, "")
-    .replace(/\b\d+\b\s*$/gi, "")
-    .replace(/\b(?:dub|sub|uncensored|uncut|tv|dual[- ]audio|uncut)\b/g, " ")
-    .replace(/\([^)]*\)/g, " ")
-    .replace(/\[[^\]]*\]/g, " ")
-    .replace(/[^a-z0-9]/g, "")
-    .trim();
-}
+import { setupScraperPage } from "../utils/resourceBlocker.js";
+import { getCoreTitle, decodeHtmlEntities } from "./base.js";
+export { getCoreTitle, decodeHtmlEntities };
 
 function verifyEpisodeNumberInUrl(loadedUrl, requestedEpisode) {
   try {
@@ -541,12 +529,8 @@ export class ReAnimeScraperService {
           page = await context.newPage();
         }
         
-        // Proactively block popups/ads by overriding window.open
-        await page.addInitScript(() => {
-          try {
-            window.open = () => null;
-          } catch (e) {}
-        });
+        // Attach high-performance resource blocker (blocks images, media, fonts, and tracking scripts)
+        await setupScraperPage(page, { allowedNavigationDomains: ["reanime.to"] });
 
         // Resolve watchUrl using the page (so we bypass Cloudflare via Playwright)
         const watchUrl = await this.resolveWatchUrlWithPage(page, inputUrl, episodeNumber, options);
@@ -591,33 +575,42 @@ export class ReAnimeScraperService {
           throw new Error(`Re:ANIME redirected from ${watchUrl} to ${finalUrl}. Episode ${episodeNumber} is likely not available yet.`);
         }
 
-        // Check if the page displays a "No streaming servers available" notification
-        const noServersAvailable = await page.evaluate(() => {
-          const bodyText = document.body.innerText;
-          return bodyText.includes("No streaming servers available") || 
-                 bodyText.includes("doesn't have any server yet") ||
-                 bodyText.includes("This episode doesn't have any server yet");
-        });
-
-        if (noServersAvailable) {
-          throw new Error("No streaming servers are available for this episode on Re:ANIME.");
-        }
-
+        // Wait for player iframe or server buttons (HD-1 / HD-2) to mount dynamically
         try {
           await page.waitForFunction(
             () => {
+              const buttons = Array.from(document.querySelectorAll("button"));
+              const hasButtons = buttons.some(b => b.textContent && (b.textContent.includes("HD-1") || b.textContent.includes("HD-2")));
               const iframe = document.querySelector("iframe");
-              return !!(iframe && iframe.getAttribute("src"));
+              const hasIframe = !!(iframe && iframe.getAttribute("src"));
+              return hasButtons || hasIframe;
             },
-            { timeout: Math.min(timeout, 15000) }
+            { timeout: Math.min(timeout, 12000) }
           );
         } catch {}
 
+        // Check if server buttons or iframe actually mounted
+        const buttonCount = await page.getByRole("button", { name: /HD-[12]/i }).count().catch(() => 0);
         const currentIframeUrl = await page
           .locator("iframe")
           .first()
           .getAttribute("src")
           .catch(() => null);
+
+        // Only declare no servers if NEITHER buttons NOR iframe exist, AND the page explicitly states no servers
+        if (buttonCount === 0 && !currentIframeUrl) {
+          const noServersAvailable = await page.evaluate(() => {
+            const bodyText = document.body.innerText;
+            return bodyText.includes("No streaming servers available") || 
+                   bodyText.includes("doesn't have any server yet") ||
+                   bodyText.includes("This episode doesn't have any sources yet") ||
+                   bodyText.includes("This episode doesn't have any server yet");
+          });
+
+          if (noServersAvailable) {
+            throw new Error("No streaming servers are available for this episode on Re:ANIME.");
+          }
+        }
 
         const sources = [];
         const seen = new Set();
@@ -661,9 +654,10 @@ export class ReAnimeScraperService {
             for (let index = 0; index < buttonCount; index++) {
               try {
                 await targetScope.getByRole("button", { name: label }).nth(index).click({
-                  timeout: 5000,
+                  timeout: 8000,
+                  force: true, // bypass transparent overlay div that intercepts pointer events
                 });
-                await page.waitForTimeout(2500);
+                await page.waitForTimeout(3000);
 
                 const iframeUrl = await page
                   .locator("iframe")
@@ -775,6 +769,16 @@ export class ReAnimeScraperService {
         if (error.message.toLowerCase().includes("cloudflare turnstile")) {
           console.log("🛑 Re:ANIME Turnstile block detected — skipping retries to save CPU.");
           break; // Exit the attempt loop immediately!
+        }
+
+        // Fast-fail: Do not retry if episode is not available or redirected
+        if (
+          error.message.includes("is likely not available yet") ||
+          error.message.includes("No streaming servers") ||
+          error.message.includes("No video player sources")
+        ) {
+          console.log("ℹ️ [Re:ANIME] Fast-failing attempt loop — episode is unavailable or unreleased.");
+          break;
         }
 
         if (attempt < retries) {

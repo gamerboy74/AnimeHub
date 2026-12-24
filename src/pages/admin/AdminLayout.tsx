@@ -1,8 +1,9 @@
 import { useState, useEffect, createContext, useContext, Suspense } from 'react'
-import { Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { motion, AnimatePresence } from 'framer-motion'
+import { Outlet, useLocation, Navigate } from 'react-router-dom'
+import { motion } from 'framer-motion'
 import { useCurrentUser } from '../../hooks/auth/selectors'
 import { useAdmin } from '../../hooks/admin'
+import { useAuthStore } from '../../stores/authStore'
 import { SparkleLoadingSpinner } from '../../components/base/LoadingSpinner'
 import AdminNavbar from './components/AdminNavbar'
 
@@ -47,14 +48,37 @@ const AdminLoadingFallback = () => (
 
 export default function AdminLayout() {
   const location = useLocation()
-  const navigate = useNavigate()
   const user = useCurrentUser()
+  const isInitialized = useAuthStore((state) => state.isInitialized)
   const { isAdmin, loading: adminLoading } = useAdmin()
   
   // State management
   const [activeTab, setActiveTab] = useState('dashboard')
   const [isLoading, setIsLoading] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+
+  // Preload all admin page chunks in the background during idle time
+  useEffect(() => {
+    const preloadAdminChunks = () => {
+      import('./page');
+      import('./anime/page');
+      import('./users/page');
+      import('./reports/page');
+      import('./requests/page');
+      import('./analytics/page');
+      import('./performance/page');
+      import('./settings/page');
+      import('./maintenance/page');
+    };
+
+    if (typeof window !== 'undefined') {
+      if ('requestIdleCallback' in window) {
+        (window as any).requestIdleCallback(preloadAdminChunks, { timeout: 3000 });
+      } else {
+        setTimeout(preloadAdminChunks, 1000);
+      }
+    }
+  }, []);
 
   // Update active tab based on current route
   useEffect(() => {
@@ -74,8 +98,8 @@ export default function AdminLayout() {
     }
   }, [location.pathname])
 
-  // Simple loading check in case AuthContext is still initializing
-  if (adminLoading) {
+  // Loading check while auth or admin state initializes across tabs
+  if (adminLoading || !isInitialized) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-50 flex items-center justify-center">
         <SparkleLoadingSpinner size="xl" text="Verifying admin access..." />
@@ -83,10 +107,9 @@ export default function AdminLayout() {
     )
   }
 
-  // Redirect if not authenticated or not admin (safety fallback, although ProtectedRoute handles this)
+  // Redirect if not authenticated or not admin once auth has completely settled
   if (!user || !isAdmin) {
-    navigate('/', { replace: true })
-    return null
+    return <Navigate to="/" replace />
   }
 
   // Refresh data function (no-op mock for compatibility)
@@ -111,19 +134,16 @@ export default function AdminLayout() {
         <AdminNavbar collapsed={sidebarCollapsed} onToggleCollapse={() => setSidebarCollapsed(c => !c)} />
         
         <main className={`transition-all duration-300 pt-16 lg:pt-0 ${sidebarCollapsed ? 'lg:ml-[72px]' : 'lg:ml-[260px]'}`}>
-          <AnimatePresence mode="wait">
+          <Suspense fallback={<AdminLoadingFallback />}>
             <motion.div
               key={location.pathname}
-              initial={{ opacity: 0, y: 20 }}
+              initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              transition={{ duration: 0.3 }}
+              transition={{ duration: 0.2, ease: 'easeOut' }}
             >
-              <Suspense fallback={<AdminLoadingFallback />}>
-                <Outlet />
-              </Suspense>
+              <Outlet />
             </motion.div>
-          </AnimatePresence>
+          </Suspense>
         </main>
       </div>
     </AdminContext.Provider>

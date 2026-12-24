@@ -248,9 +248,7 @@ export default function AnimeDetailPage() {
         id: `${anime.id}-ep-${i + 1}`,
         episode_number: i + 1,
         title: `Episode ${i + 1}`,
-        thumbnail_url: `https://readdy.ai/api/search-image?query=Anime%20episode%20scene%20from%20${encodeURIComponent(
-          anime.title
-        )}%2C%20Studio%20Ghibli%20style%2C%20magical%20atmosphere%2C%20detailed%20animation%20frame%2C%20simple%20background&width=200&height=120&seq=ep${i + 1}&orientation=landscape`,
+        thumbnail_url: anime.banner_url || anime.poster_url || '/assets/images/default-anime-banner.jpg',
         duration: anime.duration || 1470, // 24:30 in seconds
       }))
     );

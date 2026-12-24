@@ -22,7 +22,7 @@ export default function PlayerPage() {
   const [sources, setSources] = useState<VideoSource[]>([]);
   const [sourcesLoading, setSourcesLoading] = useState(true);
   const [sourcesError, setSourcesError] = useState<string | null>(null);
-  const [currentTime, setCurrentTime] = useState(0);
+  const currentTimeRef = useRef<number>(0);
   const [initialTime, setInitialTime] = useState(0);
   const [initialTimeResolved, setInitialTimeResolved] = useState(false);
   const [episodeId, setEpisodeId] = useState<string | null>(null);
@@ -50,9 +50,9 @@ export default function PlayerPage() {
   const lastSavedProgressRef = useRef<number>(0);
   const lastSavedTimeRef = useRef<number>(0);
 
-  // Handle player events
-  const handleTimeUpdate = (currentTime: number, _duration: number) => {
-    setCurrentTime(currentTime);
+  // Handle player events - store in ref to avoid re-rendering entire page 10x/sec during playback
+  const handleTimeUpdate = (time: number, _duration: number) => {
+    currentTimeRef.current = time;
   };
 
   // Handle progress updates from embedded players with accuracy information
@@ -219,10 +219,8 @@ export default function PlayerPage() {
     };
   }, [animeId, episode]); // Remove getEpisodeSources from deps - it's stable
 
-  // Separate useEffect for progress saving (runs independently to avoid infinite loops)
-  // Use a ref for currentTime so the interval doesn't get recreated every second
-  const currentTimeRef = useRef(currentTime);
-  currentTimeRef.current = currentTime;
+  // Progress saving interval (runs independently to avoid infinite loops)
+
 
   useEffect(() => {
     // Only save progress for native video players, not embedded
@@ -357,7 +355,6 @@ export default function PlayerPage() {
                 <div className="relative bg-black rounded-2xl overflow-hidden shadow-2xl aspect-video w-full h-full flex items-center justify-center bg-gradient-to-br from-gray-900 to-black">
                   <div className="text-center text-white">
                     <SparkleLoadingSpinner size="xl" text="Loading video sources..." />
-                    <p className="text-white/60 mt-4">Preparing your video experience</p>
                   </div>
                 </div>
               ) : sourcesError ? (
@@ -494,7 +491,7 @@ export default function PlayerPage() {
             <div className="bg-white/95 backdrop-blur-sm rounded-2xl shadow-xl p-4 sm:p-8 border border-white/50">
               <div className="flex flex-col sm:flex-row sm:items-start gap-4 sm:gap-8">
                 <img
-                  src={anime.poster_url || `https://readdy.ai/api/search-image?query=Anime%20poster%20${anime.title}%2C%20Studio%20Ghibli%20style%2C%20beautiful%20artwork%2C%20detailed%20illustration&width=300&height=450&seq=player-poster&orientation=portrait`}
+                  src={anime.poster_url || '/assets/images/default-anime-poster.jpg'}
                   srcSet={anime.poster_url ? `${anime.poster_url}?w=200 200w, ${anime.poster_url}?w=300 300w, ${anime.poster_url}?w=450 450w, ${anime.poster_url}?w=600 600w` : undefined}
                   sizes="(max-width: 640px) 200px, 300px"
                   alt={anime.title}
@@ -505,7 +502,7 @@ export default function PlayerPage() {
                   decoding="async"
                   onError={(e) => {
                     const target = e.target as HTMLImageElement;
-                    target.src = `https://readdy.ai/api/search-image?query=Anime%20poster%20${anime.title}%2C%20Studio%20Ghibli%20style%2C%20beautiful%20artwork%2C%20detailed%20illustration&width=300&height=450&seq=player-poster-fallback&orientation=portrait`;
+                    target.src = '/assets/images/default-anime-poster.jpg';
                   }}
                 />
                 <div className="flex-1 min-w-0">
@@ -528,9 +525,11 @@ export default function PlayerPage() {
                     <span className="font-medium">{anime.year}</span>
                     <span className="font-medium">{anime.total_episodes || anime.episodes?.length || 0} episodes</span>
                   </div>
-                  <p className="text-teal-700 leading-relaxed text-sm sm:text-lg">
-                    {anime.description || `Experience the magical world of ${anime.title}, a captivating story that will transport you to enchanting realms filled with wonder and adventure.`}
-                  </p>
+                  {anime.description && (
+                    <p className="text-teal-700 leading-relaxed text-sm sm:text-base">
+                      {anime.description}
+                    </p>
+                  )}
                 </div>
               </div>
             </div>
@@ -563,7 +562,7 @@ export default function PlayerPage() {
                   const mappedAnime = {
                     _id: similarAnimeItem.id,
                     title: similarAnimeItem.title,
-                    cover: similarAnimeItem.poster_url || "https://readdy.ai/api/search-image?query=Anime%20poster%2C%20default%20anime%20image&width=300&height=400&seq=anime-poster&orientation=portrait",
+                    cover: similarAnimeItem.poster_url || '/assets/images/default-anime-poster.jpg',
                     banner: similarAnimeItem.banner_url,
                     rating: similarAnimeItem.rating || 0,
                     year: similarAnimeItem.year || new Date().getFullYear(),

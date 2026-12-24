@@ -87,7 +87,9 @@ export class StateManager {
     if (redisClient.isOpen) {
       try {
         const count = await redisClient.incr(this.RATE_LIMIT_KEY);
-        if (count === 1) {
+        // Only set expiration if the key does not already have a TTL set (i.e. ttl < 0)
+        const ttl = await redisClient.ttl(this.RATE_LIMIT_KEY);
+        if (ttl < 0) {
           await redisClient.expire(this.RATE_LIMIT_KEY, this.RATE_LIMIT_TTL);
         }
         return count;
@@ -451,10 +453,12 @@ export class StateManager {
    */
   async resetRateLimit() {
     this.localRateLimitCount = 0;
-    this.localRateLimitExpiry = 0;
+    this.localRateLimitExpiry = Date.now() + this.RATE_LIMIT_TTL * 1000;
     if (redisClient.isOpen) {
       try {
-        await redisClient.del(this.RATE_LIMIT_KEY);
+        await redisClient.set(this.RATE_LIMIT_KEY, '0', {
+          EX: this.RATE_LIMIT_TTL
+        });
       } catch (err) {
         console.warn('⚠️ Redis resetRateLimit failed:', err.message);
       }

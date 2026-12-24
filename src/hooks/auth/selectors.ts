@@ -1,141 +1,64 @@
-// Optimized auth selector hooks
-// These hooks only subscribe to specific auth state slices to prevent unnecessary re-renders
+// Optimized auth selector hooks powered by Zustand
+// Subscribes only to exact slices of state to eliminate unnecessary re-renders
 
-import { useMemo } from 'react';
-import { useAuthContext } from '../../contexts/auth/AuthContext';
+import { useAuthStore } from '../../stores/authStore';
 
-// Hook to get only the current user (memoized by user ID)
-export const useCurrentUser = () => {
-  const { user } = useAuthContext();
-  return useMemo(() => user, [user?.id]);
-};
+// Hook to get only the current user
+export const useCurrentUser = () => useAuthStore((state) => state.user);
 
 // Hook to get only authentication status
-export const useIsAuthenticated = () => {
-  const { user } = useAuthContext();
-  return useMemo(() => !!user, [user?.id]);
-};
+export const useIsAuthenticated = () => useAuthStore((state) => !!state.user);
 
 // Hook to get only loading state
-export const useAuthLoading = () => {
-  const { loading } = useAuthContext();
-  return loading;
-};
+export const useAuthLoading = () => useAuthStore((state) => state.loading);
 
 // Hook to get only error state
-export const useAuthError = () => {
-  const { error } = useAuthContext();
-  return error;
-};
+export const useAuthError = () => useAuthStore((state) => state.error);
 
-// Hook to get only user ID (useful for API calls)
-export const useUserId = () => {
-  const { user } = useAuthContext();
-  return useMemo(() => user?.id || null, [user?.id]);
-};
+// Hook to get only user ID
+export const useUserId = () => useAuthStore((state) => state.user?.id || null);
 
 // Hook to get only user email
-export const useUserEmail = () => {
-  const { user } = useAuthContext();
-  return useMemo(() => user?.email || null, [user?.email]);
-};
+export const useUserEmail = () => useAuthStore((state) => state.user?.email || null);
 
 // Hook to get only username
-export const useUsername = () => {
-  const { user } = useAuthContext();
-  return useMemo(() => user?.username || null, [user?.username]);
-};
+export const useUsername = () => useAuthStore((state) => state.user?.username || null);
 
 // Hook to get only subscription type
-export const useSubscriptionType = () => {
-  const { user } = useAuthContext();
-  return useMemo(() => user?.subscription_type || 'free', [user?.subscription_type]);
-};
+export const useSubscriptionType = () =>
+  useAuthStore((state) => state.user?.subscription_type || 'free');
 
-// Hook to check if user is admin (uses role field from users table)
-export const useIsAdmin = () => {
-  const { user } = useAuthContext();
-  return useMemo(() => user?.role === 'admin', [user?.role]);
-};
+// Hook to check if user is admin
+export const useIsAdmin = () =>
+  useAuthStore((state) => state.user?.role === 'admin');
 
 // Hook to check if user is premium
-export const useIsPremium = () => {
-  const { user } = useAuthContext();
-  return useMemo(() => 
-    user?.subscription_type === 'premium' || user?.subscription_type === 'vip',
-    [user?.subscription_type]
-  );
-};
+export const useIsPremium = () =>
+  useAuthStore((state) => {
+    const sub = state.user?.subscription_type;
+    return sub === 'premium' || sub === 'vip';
+  });
 
-// Hook to get auth actions (sign in, sign out, etc.)
+// Hook to get auth actions
 export const useAuthActions = () => {
-  const { 
-    signUp, 
-    signIn, 
-    signInWithGoogle, 
-    signInWithGitHub, 
-    signOut, 
-    resetPassword, 
-    updatePassword, 
-    refreshSession, 
-    isSessionValid 
-  } = useAuthContext();
-  
-  return useMemo(() => ({
-    signUp,
-    signIn,
-    signInWithGoogle,
-    signInWithGitHub,
-    signOut,
-    resetPassword,
-    updatePassword,
-    refreshSession,
-    isSessionValid
-  }), [
-    signUp,
-    signIn,
-    signInWithGoogle,
-    signInWithGitHub,
-    signOut,
-    resetPassword,
-    updatePassword,
-    refreshSession,
-    isSessionValid
-  ]);
+  const store = useAuthStore.getState();
+  return {
+    signUp: store.signUp,
+    signIn: store.signIn,
+    signInWithGoogle: store.signInWithGoogle,
+    signInWithGitHub: store.signInWithGitHub,
+    signOut: store.signOut,
+    resetPassword: store.resetPassword,
+    updatePassword: store.updatePassword,
+    refreshSession: store.refreshSession,
+    isSessionValid: store.isSessionValid,
+  };
 };
 
-// Hook to get specific auth action (useful for components that only need one action)
-export const useSignIn = () => {
-  const { signIn } = useAuthContext();
-  return signIn;
-};
-
-export const useSignOut = () => {
-  const { signOut } = useAuthContext();
-  return signOut;
-};
-
-export const useSignUp = () => {
-  const { signUp } = useAuthContext();
-  return signUp;
-};
-
-export const useResetPassword = () => {
-  const { resetPassword } = useAuthContext();
-  return resetPassword;
-};
-
-export const useUpdatePassword = () => {
-  const { updatePassword } = useAuthContext();
-  return updatePassword;
-};
-
-export const useRefreshSession = () => {
-  const { refreshSession } = useAuthContext();
-  return refreshSession;
-};
-
-export const useIsSessionValid = () => {
-  const { isSessionValid } = useAuthContext();
-  return isSessionValid;
-};
+export const useSignIn = () => useAuthStore((state) => state.signIn);
+export const useSignOut = () => useAuthStore((state) => state.signOut);
+export const useSignUp = () => useAuthStore((state) => state.signUp);
+export const useResetPassword = () => useAuthStore((state) => state.resetPassword);
+export const useUpdatePassword = () => useAuthStore((state) => state.updatePassword);
+export const useRefreshSession = () => useAuthStore((state) => state.refreshSession);
+export const useIsSessionValid = () => useAuthStore((state) => state.isSessionValid);

@@ -1,6 +1,5 @@
 import { supabase } from '../../lib/database/supabase'
 import type { Tables } from '../../lib/database/supabase'
-import { invalidateAnimeCache } from '../../utils/cache/request'
 
 type Anime = Tables<'anime'>
 type Episode = Tables<'episodes'>
@@ -12,31 +11,10 @@ export interface AnimeWithEpisodes extends Anime {
   is_in_watchlist?: boolean
 }
 
-// Cache for frequently accessed data
-const cache = new Map<string, { data: any; timestamp: number }>()
-const CACHE_DURATION = 2 * 60 * 1000 // 2 minutes
-
-// Cache utility functions
-const getCacheKey = (method: string, params: any) => 
-  `${method}_${JSON.stringify(params)}`
-
-const getCachedData = (key: string) => {
-  const cached = cache.get(key)
-  if (cached && Date.now() - cached.timestamp < CACHE_DURATION) {
-    return cached.data
-  }
-  return null
-}
-
-const setCachedData = (key: string, data: any) => {
-  cache.set(key, { data, timestamp: Date.now() })
-}
-
 let searchIndex: any[] | null = null
 let indexLoadingPromise: Promise<any[]> | null = null
 
 const clearCache = () => {
-  cache.clear()
   searchIndex = null
   indexLoadingPromise = null
   try {
@@ -91,8 +69,6 @@ const loadSearchIndex = async (): Promise<any[]> => {
 export class AnimeService {
   static clearCache() {
     clearCache()
-    // Also clear the RequestCache to keep both layers in sync
-    invalidateAnimeCache()
   }
   static async getAnimeList(page: number = 1, limit: number = 20, filters?: {
     genre?: string
@@ -220,10 +196,6 @@ export class AnimeService {
 
   static async getFeaturedAnime(limit: number = 5) {
     try {
-      const cacheKey = getCacheKey('featured_anime', { limit })
-      const cached = getCachedData(cacheKey)
-      if (cached) return cached
-
       // Use backend API with Redis caching - add timeout
       const apiUrl = import.meta.env.DEV ? '' : (import.meta.env.VITE_BACKEND_URL || '')
       const controller = new AbortController()
@@ -241,8 +213,6 @@ export class AnimeService {
 
         const result = await response.json()
         const data = result.success ? result.data : []
-        
-        setCachedData(cacheKey, data)
         return data
       } catch (fetchError: any) {
         clearTimeout(timeoutId)

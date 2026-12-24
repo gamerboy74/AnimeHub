@@ -133,7 +133,7 @@ export default function AdminReports() {
             </div>
             <h1 className="text-3xl font-bold bg-gradient-to-r from-blue-600 to-purple-600 bg-clip-text text-transparent">Content Reports</h1>
           </div>
-          <p className="mt-2 text-slate-600">Manage and review user-submitted content reports</p>
+          <p className="mt-1 text-slate-500 text-sm">User-submitted content reports and moderation queue</p>
         </div>
 
         {/* Error and Success Messages */}

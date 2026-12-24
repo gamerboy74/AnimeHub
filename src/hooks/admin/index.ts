@@ -1,308 +1,155 @@
-import { useState, useEffect, useCallback } from 'react'
-import { AdminService, type AdminStats, type UserManagement, type SystemHealth } from '../../services/admin'
-
-// Global cache to prevent refetching on every mount
-const adminCache = {
-  stats: null as AdminStats | null,
-  health: null as SystemHealth | null,
-  activities: null as any[] | null,
-  adminStatus: null as boolean | null,
-  lastFetch: {
-    stats: 0,
-    health: 0,
-    activities: 0,
-    adminStatus: 0
-  }
-}
-
-const CACHE_DURATION = 5 * 60 * 1000 // 5 minutes
-
-import { useCurrentUser, useAuthLoading } from '../auth/selectors'
-import { useAuthContext } from '../../contexts/auth/AuthContext'
+import { useCallback } from 'react';
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
+import { AdminService, type AdminStats, type UserManagement, type SystemHealth } from '../../services/admin';
+import { useCurrentUser, useAuthLoading } from '../auth/selectors';
+import { useAuthStore } from '../../stores/authStore';
 
 export function useAdmin() {
-  const user = useCurrentUser()
-  const authLoading = useAuthLoading()
-  const { isInitialized } = useAuthContext()
+  const user = useCurrentUser();
+  const authLoading = useAuthLoading();
+  const isInitialized = useAuthStore((state) => state.isInitialized);
 
-  const isAdmin = user?.role === 'admin'
-  const loading = !isInitialized || authLoading
+  const isAdmin = user?.role === 'admin';
+  const loading = authLoading || !isInitialized;
 
   return {
     isAdmin,
     loading,
     error: null,
-    refetch: async () => { } // driven automatically by auth context
-  }
+    refetch: async () => {},
+  };
 }
 
 export function useAdminStats() {
-  const [stats, setStats] = useState<AdminStats | null>(adminCache.stats)
-  const [loading, setLoading] = useState(!adminCache.stats)
-  const [error, setError] = useState<string | null>(null)
-
-  const fetchStats = useCallback(async (forceRefresh = false) => {
-    const now = Date.now()
-    const isExpired = now - adminCache.lastFetch.stats > CACHE_DURATION
-
-    // Use cache if available and not expired, unless force refresh
-    if (adminCache.stats && !isExpired && !forceRefresh) {
-      setStats(adminCache.stats)
-      setLoading(false)
-      return
-    }
-
-    try {
-      setLoading(true)
-      setError(null)
-
-      // Add timeout to prevent infinite loading
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Request timeout')), 10000)
-      )
-
-      const dataPromise = AdminService.getAdminStats()
-      const data = await Promise.race([dataPromise, timeoutPromise]) as AdminStats
-
-      // Update cache
-      adminCache.stats = data
-      adminCache.lastFetch.stats = now
-
-      setStats(data)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to fetch admin stats')
-      // Set fallback data to prevent infinite loading
-      const fallbackData = {
-        totalUsers: 0,
-        totalAnime: 0,
-        totalEpisodes: 0,
-        totalReviews: 0,
-        recentUsers: 0,
-        activeUsers: 0,
-        premiumUsers: 0,
-        totalWatchTime: '0 hours'
-      }
-      setStats(fallbackData)
-      adminCache.stats = fallbackData
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    fetchStats()
-  }, []) // Remove fetchStats dependency to prevent re-running
+  const q = useQuery<AdminStats>({
+    queryKey: ['admin', 'stats'],
+    queryFn: () => AdminService.getAdminStats(),
+    staleTime: 5 * 60 * 1000,
+    gcTime: 10 * 60 * 1000,
+    retry: 1,
+  });
 
   return {
-    stats,
-    loading,
-    error,
-    refetch: () => fetchStats(true)
-  }
+    stats: q.data || null,
+    loading: q.isLoading,
+    error: q.error ? (q.error as Error).message : null,
+    refetch: () => q.refetch(),
+  };
 }
 
 export function useUserManagement(page: number = 1, limit: number = 20) {
-  const [users, setUsers] = useState<UserManagement[]>([])
-  const [total, setTotal] = useState(0)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const queryClient = useQueryClient();
 
-  const fetchUsers = useCallback(async () => {
-    try {
-      setLoading(true)
-      setError(null)
-      const data = await AdminService.getAllUsers(page, limit)
-      setUsers(data.users)
-      setTotal(data.total)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to fetch users')
-    } finally {
-      setLoading(false)
-    }
-  }, [page, limit])
+  const q = useQuery<{ users: UserManagement[]; total: number }>({
+    queryKey: ['admin', 'users', page, limit],
+    queryFn: () => AdminService.getAllUsers(page, limit),
+    placeholderData: keepPreviousData,
+    staleTime: 60 * 1000,
+  });
 
-  useEffect(() => {
-    fetchUsers()
-  }, [fetchUsers])
+  const updateMutation = useMutation({
+    mutationFn: ({ userId, updates }: { userId: string; updates: Partial<UserManagement> }) =>
+      AdminService.updateUser(userId, updates),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+    },
+  });
 
-  const updateUser = useCallback(async (userId: string, updates: Partial<UserManagement>) => {
-    try {
-      setError(null)
-      await AdminService.updateUser(userId, updates)
-      await fetchUsers() // Refresh the list
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update user')
-      throw err
-    }
-  }, [fetchUsers])
+  const deleteMutation = useMutation({
+    mutationFn: (userId: string) => AdminService.deleteUser(userId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+    },
+  });
 
-  const deleteUser = useCallback(async (userId: string) => {
-    try {
-      setError(null)
-      await AdminService.deleteUser(userId)
-      await fetchUsers() // Refresh the list
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete user')
-      throw err
-    }
-  }, [fetchUsers])
+  const updateUser = useCallback(
+    async (userId: string, updates: Partial<UserManagement>) => {
+      await updateMutation.mutateAsync({ userId, updates });
+    },
+    [updateMutation]
+  );
+
+  const deleteUser = useCallback(
+    async (userId: string) => {
+      await deleteMutation.mutateAsync(userId);
+    },
+    [deleteMutation]
+  );
 
   return {
-    users,
-    total,
-    loading,
-    error,
+    users: q.data?.users || [],
+    total: q.data?.total || 0,
+    loading: q.isLoading,
+    error: q.error ? (q.error as Error).message : null,
     updateUser,
     deleteUser,
-    refetch: fetchUsers
-  }
+    refetch: () => q.refetch(),
+  };
 }
 
 export function useSystemHealth() {
-  const [health, setHealth] = useState<SystemHealth | null>(adminCache.health)
-  const [loading, setLoading] = useState(!adminCache.health)
-  const [error, setError] = useState<string | null>(null)
-
-  const fetchHealth = useCallback(async (forceRefresh = false) => {
-    const now = Date.now()
-    const isExpired = now - adminCache.lastFetch.health > CACHE_DURATION
-
-    // Use cache if available and not expired, unless force refresh
-    if (adminCache.health && !isExpired && !forceRefresh) {
-      setHealth(adminCache.health)
-      setLoading(false)
-      return
-    }
-
-    try {
-      setLoading(true)
-      setError(null)
-
-      // Add timeout to prevent infinite loading
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Request timeout')), 8000)
-      )
-
-      const dataPromise = AdminService.getSystemHealth()
-      const data = await Promise.race([dataPromise, timeoutPromise]) as SystemHealth
-
-      // Update cache
-      adminCache.health = data
-      adminCache.lastFetch.health = now
-
-      setHealth(data)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to fetch system health')
-      // Set fallback data
-      const fallbackData: SystemHealth = {
-        database_status: 'error',
-        api_response_time: 0,
-        storage_usage: 0,
-        active_connections: 0,
-        error_rate: 100
-      }
-      setHealth(fallbackData)
-      adminCache.health = fallbackData
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    fetchHealth()
-
-    // Auto-refresh every 30 seconds
-    const interval = setInterval(() => fetchHealth(true), 30000)
-    return () => clearInterval(interval)
-  }, []) // Remove fetchHealth dependency to prevent re-running
+  const q = useQuery<SystemHealth>({
+    queryKey: ['admin', 'health'],
+    queryFn: () => AdminService.getSystemHealth(),
+    staleTime: 15 * 1000,
+    refetchInterval: 30 * 1000, // declarative polling every 30 seconds
+  });
 
   return {
-    health,
-    loading,
-    error,
-    refetch: () => fetchHealth(true)
-  }
+    health: q.data || null,
+    loading: q.isLoading,
+    error: q.error ? (q.error as Error).message : null,
+    refetch: () => q.refetch(),
+  };
 }
 
 export function useRecentActivity(limit: number = 10) {
-  const [activities, setActivities] = useState<any[]>(adminCache.activities || [])
-  const [loading, setLoading] = useState(!adminCache.activities)
-  const [error, setError] = useState<string | null>(null)
-
-  const fetchActivities = useCallback(async (forceRefresh = false) => {
-    const now = Date.now()
-    const isExpired = now - adminCache.lastFetch.activities > CACHE_DURATION
-
-    // Use cache if available and not expired, unless force refresh
-    if (adminCache.activities && !isExpired && !forceRefresh) {
-      setActivities(adminCache.activities)
-      setLoading(false)
-      return
-    }
-
-    try {
-      setLoading(true)
-      setError(null)
-
-      // Add timeout to prevent infinite loading
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Request timeout')), 8000)
-      )
-
-      const dataPromise = AdminService.getRecentActivity(limit)
-      const data = await Promise.race([dataPromise, timeoutPromise]) as any[]
-
-      // Update cache
-      adminCache.activities = data
-      adminCache.lastFetch.activities = now
-
-      setActivities(data)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to fetch recent activity')
-      // Set fallback data
-      setActivities([])
-      adminCache.activities = []
-    } finally {
-      setLoading(false)
-    }
-  }, [limit])
-
-  useEffect(() => {
-    fetchActivities()
-
-    // Auto-refresh every 60 seconds
-    const interval = setInterval(() => fetchActivities(true), 60000)
-    return () => clearInterval(interval)
-  }, []) // Remove fetchActivities dependency to prevent re-running
+  const q = useQuery<any[]>({
+    queryKey: ['admin', 'recentActivity', limit],
+    queryFn: () => AdminService.getRecentActivity(limit),
+    staleTime: 30 * 1000,
+    refetchInterval: 60 * 1000, // declarative polling every 60 seconds
+  });
 
   return {
-    activities,
-    loading,
-    error,
-    refetch: () => fetchActivities(true)
-  }
+    activities: q.data || [],
+    loading: q.isLoading,
+    error: q.error ? (q.error as Error).message : null,
+    refetch: () => q.refetch(),
+  };
 }
 
 export function useAdminActions() {
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const queryClient = useQueryClient();
 
-  const createAdminUser = useCallback(async (email: string, password: string, username: string) => {
-    try {
-      setLoading(true)
-      setError(null)
-      await AdminService.createAdminUser(email, password, username)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create admin user')
-      throw err
-    } finally {
-      setLoading(false)
-    }
-  }, [])
+  const createAdminUserMutation = useMutation({
+    mutationFn: ({
+      email,
+      password,
+      username,
+    }: {
+      email: string;
+      password: string;
+      username: string;
+    }) => AdminService.createAdminUser(email, password, username),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'stats'] });
+    },
+  });
+
+  const createAdminUser = useCallback(
+    async (email: string, password: string, username: string) => {
+      await createAdminUserMutation.mutateAsync({ email, password, username });
+    },
+    [createAdminUserMutation]
+  );
 
   return {
     createAdminUser,
-    loading,
-    error
-  }
+    loading: createAdminUserMutation.isPending,
+    error: createAdminUserMutation.error
+      ? (createAdminUserMutation.error as Error).message
+      : null,
+  };
 }

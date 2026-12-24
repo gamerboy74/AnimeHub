@@ -146,6 +146,14 @@ const routes: RouteObject[] = [
       {
         path: 'maintenance',
         element: <RouteWrapper path="/admin/maintenance"><AdminMaintenance /></RouteWrapper>
+      },
+      {
+        path: 'relations',
+        element: <RouteWrapper path="/admin/relations"><AdminMaintenance /></RouteWrapper>
+      },
+      {
+        path: 'genres',
+        element: <RouteWrapper path="/admin/genres"><AdminMaintenance /></RouteWrapper>
       }
     ]
   },

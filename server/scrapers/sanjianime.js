@@ -1,21 +1,10 @@
 import { getBrowser } from "../services/queue.js";
 import { supabase } from "../config/supabase.js";
 import { extractSeasonNumber } from "../utils/seasonExtractor.js";
+import { setupScraperPage } from "../utils/resourceBlocker.js";
 
-export function getCoreTitle(title) {
-  if (!title) return "";
-  return title
-    .toLowerCase()
-    .replace(/(?:season\s*\d+|s\d+|\d+(?:nd|rd|th|st)?\s*season|\d+(?:nd|rd|th|st)?\s*sseason)/gi, "")
-    .replace(/\b(?:movie|film|ova|ona|special|part)\b\s*\d*/gi, "")
-    .replace(/\b(?:i{1,3}|iv|v|vi{1,3}|ix|x)\b\s*$/i, "")
-    .replace(/\b\d+\b\s*$/gi, "")
-    .replace(/\b(?:dub|sub|uncensored|uncut|tv|dual[- ]audio|uncut)\b/g, " ")
-    .replace(/\([^)]*\)/g, " ")
-    .replace(/\[[^\]]*\]/g, " ")
-    .replace(/[^a-z0-9]/g, "")
-    .trim();
-}
+import { getCoreTitle, decodeHtmlEntities } from "./base.js";
+export { getCoreTitle, decodeHtmlEntities };
 
 function verifyEpisodeNumberInUrl(loadedUrl, requestedEpisode) {
   try {
@@ -98,7 +87,10 @@ export class SanjiAnimeScraperService {
     if (isUrl) {
       const normalizedUrl = this.normalizeUrl(inputUrl);
       if (/\/watch\//i.test(normalizedUrl)) {
-        return normalizedUrl;
+        if (/episode-\d+/i.test(normalizedUrl)) {
+          return normalizedUrl.replace(/episode-\d+/i, `episode-${episodeNumber}`);
+        }
+        return `${normalizedUrl.replace(/\/+$/, "")}/episode-${episodeNumber}`;
       }
       animeUrl = normalizedUrl;
     } else {
@@ -342,8 +334,8 @@ export class SanjiAnimeScraperService {
     for (const option of serverOptions) {
       const serverButton = page.locator("[data-embed-id]").filter({ hasText: option.label }).first();
       try {
-        await serverButton.click();
-        await page.waitForTimeout(1500);
+        await serverButton.click({ force: true, timeout: 5000 });
+        await page.waitForTimeout(2500);
         const capture = await captureCurrentPlayer();
         sources.push({
           label: option.label,
@@ -410,13 +402,7 @@ export class SanjiAnimeScraperService {
         });
 
         const page = await context.newPage();
-
-        // Proactively block popups/ads by overriding window.open
-        await page.addInitScript(() => {
-          try {
-            window.open = () => null;
-          } catch (e) { }
-        });
+        await setupScraperPage(page, { allowedNavigationDomains: ["sanjianime.to"] });
 
         const watchUrl = await this.resolveWatchUrlWithPage(page, inputUrl, episodeNumber, options);
         console.log(`🔗 Resolved Sanji Anime watch URL: ${watchUrl}`);

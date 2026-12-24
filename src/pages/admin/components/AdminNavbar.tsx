@@ -1,9 +1,8 @@
 
 import { useState, useEffect } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useCurrentUser, useSignOut } from '../../../hooks/auth/selectors';
-import { useNavigation } from '../../../contexts/navigation/NavigationContext';
 
 interface AdminNavbarProps {
   collapsed: boolean;
@@ -13,9 +12,9 @@ interface AdminNavbarProps {
 export default function AdminNavbar({ collapsed, onToggleCollapse }: AdminNavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const location = useLocation();
+  const navigate = useNavigate();
   const user = useCurrentUser();
   const signOut = useSignOut();
-  const { navigateTo } = useNavigation();
 
   const navSections = [
     {
@@ -39,6 +38,8 @@ export default function AdminNavbar({ collapsed, onToggleCollapse }: AdminNavbar
       label: 'System',
       items: [
         { name: 'Maintenance', path: '/admin/maintenance', icon: 'ri-shield-flash-line' },
+        { name: 'Anime Relations', path: '/admin/maintenance?tab=relations', icon: 'ri-node-tree' },
+        { name: 'Anime Genres', path: '/admin/maintenance?tab=genres', icon: 'ri-price-tag-3-line' },
         { name: 'Settings', path: '/admin/settings', icon: 'ri-settings-3-line' },
       ]
     }
@@ -46,13 +47,22 @@ export default function AdminNavbar({ collapsed, onToggleCollapse }: AdminNavbar
 
   const isActive = (path: string) => {
     if (path === '/admin') return location.pathname === '/admin';
+    if (path.includes('?tab=genres')) {
+      return location.pathname === '/admin/maintenance' && location.search.includes('tab=genres');
+    }
+    if (path.includes('?tab=relations')) {
+      return location.pathname === '/admin/maintenance' && location.search.includes('tab=relations');
+    }
+    if (path === '/admin/maintenance') {
+      return location.pathname === '/admin/maintenance' && !location.search.includes('tab=');
+    }
     return location.pathname.startsWith(path);
   };
 
   const handleSignOut = async () => {
     try {
       await signOut();
-      navigateTo('/');
+      navigate('/');
     } catch (error) {
       console.error('Sign out failed:', error);
     }
@@ -60,7 +70,7 @@ export default function AdminNavbar({ collapsed, onToggleCollapse }: AdminNavbar
 
   const handleNavClick = (path: string) => {
     setMobileOpen(false);
-    navigateTo(path);
+    navigate(path);
   };
 
   useEffect(() => {
@@ -159,7 +169,7 @@ export default function AdminNavbar({ collapsed, onToggleCollapse }: AdminNavbar
         <div className="border-t border-slate-200/60 p-3 space-y-1 shrink-0">
           {/* Home link */}
           <button
-            onClick={() => navigateTo('/')}
+            onClick={() => navigate('/')}
             className={`group relative flex items-center w-full ${isExpanded ? 'px-3' : 'justify-center'} py-2.5 rounded-xl text-sm font-medium text-emerald-600 hover:bg-emerald-50 transition-all duration-200 cursor-pointer`}
             title={!isExpanded ? 'Back to Site' : undefined}
           >
@@ -239,7 +249,7 @@ export default function AdminNavbar({ collapsed, onToggleCollapse }: AdminNavbar
           <span className="font-bold text-slate-800">Admin Panel</span>
         </div>
         <div className="ml-auto flex items-center gap-1">
-          <button onClick={() => navigateTo('/')} className="p-2 rounded-xl text-emerald-600 hover:bg-emerald-50 transition-colors cursor-pointer" title="Back to Site">
+          <button onClick={() => navigate('/')} className="p-2 rounded-xl text-emerald-600 hover:bg-emerald-50 transition-colors cursor-pointer" title="Back to Site">
             <i className="ri-home-line text-lg"></i>
           </button>
           <button onClick={handleSignOut} className="p-2 rounded-xl text-slate-500 hover:text-red-500 hover:bg-red-50 transition-colors cursor-pointer" title="Sign Out">

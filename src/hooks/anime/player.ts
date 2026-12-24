@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { VideoService } from '../../services/media/video';
 import type { VideoSource } from '../../services/media/video';
@@ -11,12 +11,6 @@ interface AnimeEpisode {
   title: string;
   id?: string;
   duration?: number;
-}
-
-interface WatchProgress {
-  animeId: string;
-  episodeNumber: number;
-  timestamp: number;
 }
 
 // Module-level cache for episode sources (survives re-renders, cleared on page refresh)
@@ -272,7 +266,7 @@ export const useAnimePlayer = () => {
   }, [updateWatchProgress]);
 
   // Helper to estimate progress from time spent
-  const estimateProgressFromTime = useCallback((timeSpentSeconds: number, estimatedDuration: number): number => {
+  const estimateProgressFromTime = useCallback((timeSpentSeconds: number, _estimatedDuration: number): number => {
     // Conservative estimate: use 80% of time spent
     return Math.floor(timeSpentSeconds * 0.8);
   }, []);

@@ -48,7 +48,7 @@ export default function WatchlistPage() {
   const mapAnimeToCard = (anime: any) => ({
     _id: anime.id,
     title: anime.title,
-    cover: anime.poster_url || "https://readdy.ai/api/search-image?query=Anime%20poster%20default&width=300&height=400&seq=watchlist-poster&orientation=portrait",
+    cover: anime.poster_url || '/assets/images/default-anime-poster.jpg',
     banner: anime.banner_url,
     rating: anime.rating || 0,
     year: anime.year || new Date().getFullYear(),
@@ -101,13 +101,12 @@ export default function WatchlistPage() {
             initial={{ opacity: 0, y: 30 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.8 }}
-            className="mb-12"
+            className="mb-8"
           >
-            <h1 className="text-3xl md:text-4xl font-bold text-teal-800 mb-4 flex items-center">
+            <h1 className="text-3xl md:text-4xl font-bold text-teal-800 flex items-center">
               <i className="ri-bookmark-line mr-3 text-pink-500"></i>
               My Watchlist
             </h1>
-            <p className="text-teal-600 text-lg">Keep track of anime you want to watch</p>
           </motion.div>
 
           {/* Controls */}
@@ -272,9 +271,11 @@ export default function WatchlistPage() {
                             <span className="font-medium">{anime.episodes} episodes</span>
                           </div>
                           
-                          <p className="text-teal-700 leading-relaxed mb-6 text-lg">
-                            Experience the magical world of {anime.title}, a captivating story filled with wonder and adventure.
-                          </p>
+                          {anime.description && (
+                            <p className="text-teal-700 leading-relaxed mb-6 text-sm line-clamp-2">
+                              {anime.description}
+                            </p>
+                          )}
                           
                           {/* Action Buttons */}
                           <div className="flex items-center gap-4">
@@ -317,9 +318,9 @@ export default function WatchlistPage() {
             >
               <div className="bg-white/95 backdrop-blur-sm rounded-2xl shadow-xl p-16 max-w-lg mx-auto border border-white/50">
                 <i className="ri-bookmark-line text-7xl text-teal-300 mb-6"></i>
-                <h3 className="text-2xl font-bold text-teal-800 mb-4">Your watchlist is empty</h3>
-                <p className="text-teal-600 mb-8 text-lg leading-relaxed">
-                  Start adding anime to keep track of what you want to watch
+                <h3 className="text-2xl font-bold text-teal-800 mb-3">Your watchlist is empty</h3>
+                <p className="text-teal-600 mb-6 text-sm leading-relaxed">
+                  Browse titles and save them to your watchlist.
                 </p>
                 <Link to="/anime">
                   <Button size="lg">

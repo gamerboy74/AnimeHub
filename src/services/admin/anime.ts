@@ -57,44 +57,17 @@ export class AdminAnimeService {
     type?: string
   }) {
     try {
-      // First, get the total count without pagination
-      let countQuery = supabase
-        .from('anime')
-        .select('*', { count: 'exact', head: true })
-
-      // Apply filters to count query
-      if (filters?.search) {
-        countQuery = countQuery.or(`title.ilike.%${filters.search}%,title_japanese.ilike.%${filters.search}%`)
-      }
-      if (filters?.status && filters.status !== 'all') {
-        countQuery = countQuery.eq('status', filters.status)
-      }
-      if (filters?.type && filters.type !== 'all') {
-        countQuery = countQuery.eq('type', filters.type)
-      }
-      if (filters?.genre && filters.genre !== 'all') {
-        countQuery = countQuery.contains('genres', [filters.genre])
-      }
-
-      const { count, error: countError } = await countQuery
-
-      if (countError) {
-        console.error('Error fetching anime count:', countError)
-        return { anime: [], total: 0, error: countError.message }
-      }
-
-      // Now get the actual data with pagination
       let dataQuery = supabase
         .from('anime')
         .select(`
           *,
-          episodes (id, episode_number, title, duration, is_premium)
-        `)
+          episodes (id)
+        `, { count: 'exact' })
         .order('created_at', { ascending: false })
 
       // Apply filters to data query
       if (filters?.search) {
-        dataQuery = dataQuery.or(`title.ilike.%${filters.search}%,title_japanese.ilike.%${filters.search}%`)
+        dataQuery = dataQuery.or(`title.ilike.%${filters.search}%,title_english.ilike.%${filters.search}%,title_japanese.ilike.%${filters.search}%`)
       }
       if (filters?.status && filters.status !== 'all') {
         dataQuery = dataQuery.eq('status', filters.status)
@@ -110,7 +83,7 @@ export class AdminAnimeService {
       const from = (page - 1) * limit
       const to = from + limit - 1
 
-      const { data, error } = await dataQuery.range(from, to)
+      const { data, count, error } = await dataQuery.range(from, to)
 
       if (error) {
         console.error('Error fetching anime list:', error)
@@ -120,7 +93,7 @@ export class AdminAnimeService {
       // Transform data to include episode count
       const animeWithCounts = data?.map((anime: any) => ({
         ...anime,
-        episode_count: anime.episodes?.length || 0
+        episode_count: anime.episodes?.length || anime.total_episodes || 0
       })) || []
 
       return {
@@ -249,44 +222,77 @@ export class AdminAnimeService {
     }
   }
 
-  // Get available genres from existing anime
+  // Module-level caches
+  private static cachedGenres: string[] | null = null
+  private static cachedStudios: string[] | null = null
+
+  // Get available genres from existing anime (cached and sampled with timeout fallback)
   static async getAvailableGenres(): Promise<string[]> {
+    if (this.cachedGenres && this.cachedGenres.length > 0) {
+      return this.cachedGenres
+    }
+    const defaultGenres = [
+      'Action', 'Adventure', 'Comedy', 'Drama', 'Fantasy', 'Horror', 'Mystery',
+      'Romance', 'Sci-Fi', 'Slice of Life', 'Sports', 'Supernatural', 'Thriller'
+    ]
     try {
-      const { data, error } = await supabase
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Genres timeout')), 6000)
+      )
+      const fetchPromise = supabase
         .from('anime')
         .select('genres')
         .not('genres', 'is', null)
+        .limit(100)
+
+      const { data, error } = await Promise.race([fetchPromise, timeoutPromise]) as any
 
       if (error) {
-        console.error('Error fetching genres:', error)
-        return []
+        return defaultGenres
       }
 
-      const allGenres = data.flatMap((anime: any) => anime.genres || [])
-      return Array.from(new Set(allGenres)).sort()
-    } catch (err) {
-      console.error('Error fetching genres:', err)
-      return []
+      const allGenres = data?.flatMap((anime: any) => anime.genres || []) || []
+      const unique = Array.from(new Set(allGenres)).sort() as string[]
+      if (unique.length > 0) {
+        this.cachedGenres = unique
+        return unique
+      }
+      return defaultGenres
+    } catch {
+      return defaultGenres
     }
   }
 
-  // Get available studios from existing anime
+  // Get available studios from existing anime (cached and sampled with timeout fallback)
   static async getAvailableStudios(): Promise<string[]> {
+    if (this.cachedStudios && this.cachedStudios.length > 0) {
+      return this.cachedStudios
+    }
     try {
-      const { data, error } = await supabase
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Studios timeout')), 2500)
+      )
+      const fetchPromise = supabase
         .from('anime')
         .select('studios')
         .not('studios', 'is', null)
+        .limit(100)
+
+      const { data, error } = await Promise.race([fetchPromise, timeoutPromise]) as any
 
       if (error) {
-        console.error('Error fetching studios:', error)
+        console.warn('Error fetching studios:', error)
         return []
       }
 
-      const allStudios = data.flatMap((anime: any) => anime.studios || [])
-      return Array.from(new Set(allStudios)).sort()
+      const allStudios = data?.flatMap((anime: any) => anime.studios || []) || []
+      const unique = Array.from(new Set(allStudios)).sort() as string[]
+      if (unique.length > 0) {
+        this.cachedStudios = unique
+      }
+      return unique
     } catch (err) {
-      console.error('Error fetching studios:', err)
+      console.warn('Studios fetch timed out or failed:', err)
       return []
     }
   }

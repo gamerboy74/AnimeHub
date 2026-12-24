@@ -16,8 +16,8 @@ export default function Footer() {
                 <Link to="/" className="inline-flex items-center mb-4 text-white" aria-label="AnimeHub home">
                   <BrandMark showWordmark />
                 </Link>
-                <p className="text-teal-200 leading-relaxed">
-                  Your magical gateway to the world of anime. Discover, watch, and fall in love with stories that inspire.
+                <p className="text-teal-200 leading-relaxed text-sm">
+                  Stream and track your favorite anime online in high quality.
                 </p>
               </div>
               <div>
@@ -109,11 +109,8 @@ export default function Footer() {
               </div>
             </div>
             <div className="border-t border-teal-700 mt-12 pt-8 text-center text-teal-200">
-              <p>
-                &copy; 2025 AnimeHub. All rights reserved. |{' '}
-                <a href="https://readdy.ai/?origin=logo" className="hover:text-white transition-colors duration-200">
-                  Powered by Readdy
-                </a>
+              <p className="text-sm">
+                &copy; {new Date().getFullYear()} AnimeHub. All rights reserved.
               </p>
             </div>
           </div>

@@ -2,7 +2,6 @@ import { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { useQueryClient } from '@tanstack/react-query';
 import { AdminService } from '../../../services/admin';
-import { AdminAnimeService } from '../../../services/admin/anime';
 import { invalidateAnimeCaches } from '../../../utils/cache/invalidateAnimeCaches';
 import AddAnimeModal from '../../../components/admin/AddAnimeModal';
 import AddEpisodeModal from '../../../components/admin/AddEpisodeModal';
@@ -10,10 +9,7 @@ import ConfirmationDialog from '../../../components/admin/ConfirmationDialog';
 import EditAnimeModal from '../../../components/admin/EditAnimeModal';
 import EditEpisodeModal from '../../../components/admin/EditEpisodeModal';
 import { EnhancedAnimeImporter } from '../../../components/admin/EnhancedAnimeImporter';
-import { NineAnimeScraperComponent } from '../../../components/admin/NineAnimeScraperComponent';
-import { ReAnimeScraperComponent } from '../../../components/admin/ReAnimeScraperComponent';
-import { SanjiAnimeScraperComponent } from '../../../components/admin/SanjiAnimeScraperComponent';
-import { AnimeSugeScraperComponent } from '../../../components/admin/AnimeSugeScraperComponent';
+import { UnifiedScraperHub } from '../../../components/admin/UnifiedScraperHub';
 import { ScrapedEpisodesModal } from '../../../components/admin/ScrapedEpisodesModal';
 import { SparkleLoadingSpinner } from '../../../components/base/LoadingSpinner';
 import { supabase } from '../../../lib/database/supabase';
@@ -87,7 +83,6 @@ export default function AnimeManagement() {
   const [selectedAnimeForEdit, setSelectedAnimeForEdit] = useState<any>(null);
   const [showImporter, setShowImporter] = useState(false);
   const [showScraper, setShowScraper] = useState(false);
-  const [activeScraperTab, setActiveScraperTab] = useState<'9anime' | 'reanime' | 'sanjianime' | 'animesuge'>('9anime');
   const [showScrapedEpisodesModal, setShowScrapedEpisodesModal] = useState(false);
   const [scrapedEpisodes, setScrapedEpisodes] = useState<any[]>([]);
   const [failedEpisodes, setFailedEpisodes] = useState<any[]>([]);
@@ -97,19 +92,28 @@ export default function AnimeManagement() {
   const [selectedAnimeForLargeScraping, setSelectedAnimeForLargeScraping] = useState<any>(null);
   const [copiedId, setCopiedId] = useState(false);
 
-  // Load genres dynamically from database
+  // Load global catalog counts lazily in background (after initial render)
   useEffect(() => {
-    const loadGenres = async () => {
+    let isMounted = true;
+    const timer = setTimeout(async () => {
       try {
-        const dbGenres = await AdminAnimeService.getAvailableGenres();
-        if (dbGenres && dbGenres.length > 0) {
-          setAvailableGenres(dbGenres);
+        const [publishedRes, ongoingRes] = await Promise.all([
+          supabase.from('anime').select('id', { count: 'exact', head: true }).in('status', ['published', 'ongoing', 'completed', 'upcoming']),
+          supabase.from('anime').select('id', { count: 'exact', head: true }).eq('status', 'ongoing')
+        ]);
+        if (isMounted) {
+          setGlobalPublishedCount(publishedRes.count || 0);
+          setGlobalOngoingCount(ongoingRes.count || 0);
         }
       } catch (err) {
-        console.error('Failed to load genres:', err);
+        console.warn('Failed to load global anime stats:', err);
       }
+    }, 1500);
+
+    return () => {
+      isMounted = false;
+      clearTimeout(timer);
     };
-    loadGenres();
   }, []);
 
   const handleCopyId = async (id: string) => {
@@ -136,25 +140,28 @@ export default function AnimeManagement() {
       setError(null);
       setSuccessMessage(null);
 
-      const [result, publishedRes, ongoingRes] = await Promise.all([
-        AdminService.getAllAnime(page, 20, {
-          search: currentSearch,
-          status: currentStatus,
-          genre: currentGenre,
-          type: currentType,
-          sortBy: currentSortBy,
-          sortOrder: currentSortOrder
-        }),
-        supabase.from('anime').select('id', { count: 'exact', head: true }).in('status', ['published', 'ongoing', 'completed', 'upcoming']),
-        supabase.from('anime').select('id', { count: 'exact', head: true }).eq('status', 'ongoing')
-      ]);
+      const result = await AdminService.getAllAnime(page, 20, {
+        search: currentSearch,
+        status: currentStatus,
+        genre: currentGenre,
+        type: currentType,
+        sortBy: currentSortBy,
+        sortOrder: currentSortOrder
+      });
+
       setAnime(result.anime);
       setTotalAnime(result.total);
-      setGlobalPublishedCount(publishedRes.count || 0);
-      setGlobalOngoingCount(ongoingRes.count || 0);
       setCurrentPage(page);
 
-      // Start preloading episodes for visible anime using queue system
+      // Automatically register any extra genres from fetched anime without any DB queries
+      if (result.anime && result.anime.length > 0) {
+        const extraGenres = result.anime.flatMap((a: any) => a.genres || []);
+        if (extraGenres.length > 0) {
+          setAvailableGenres(prev => Array.from(new Set([...prev, ...extraGenres])).sort());
+        }
+      }
+
+      // Start preloading episodes for visible anime using queue system after idle delay
       setTimeout(() => {
         if (result.anime.length > 0) {
           const visibleAnime = result.anime.slice(0, 3);
@@ -165,7 +172,7 @@ export default function AnimeManagement() {
           // Add to preload queue
           setPreloadQueue(prev => [...prev, ...animeToPreload]);
         }
-      }, 300); // Reduced initial delay
+      }, 1500); // 1.5s idle delay so page is fully rendered first
 
     } catch (err) {
       console.error('Failed to fetch anime:', err);
@@ -677,7 +684,7 @@ This action cannot be undone.`,
                     Anime Management
                   </h1>
                 </div>
-                <p className="text-slate-500 ml-13">Manage your anime content library with power and precision</p>
+                <p className="text-slate-500 ml-13 text-sm">Manage and organize anime catalog records</p>
               </div>
 
               <div className="flex flex-wrap gap-3">
@@ -951,7 +958,7 @@ This action cannot be undone.`,
                 >
                   <option value="all">All Genres</option>
                   {availableGenres.map((genre) => (
-                    <option key={genre} value={genre.toLowerCase()}>
+                    <option key={genre} value={genre}>
                       {genre}
                     </option>
                   ))}
@@ -1934,77 +1941,27 @@ This action cannot be undone.`,
             initial={{ opacity: 0, scale: 0.9, y: 30 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.9, y: 30 }}
-            className={`relative w-full max-w-6xl max-h-[90vh] overflow-hidden rounded-3xl border shadow-2xl transition-all duration-300 ${activeScraperTab === '9anime' ? 'border-indigo-200/60' : activeScraperTab === 'animesuge' ? 'border-violet-200/60' : 'border-rose-200/60'
-              }`}
+            className="relative w-full max-w-6xl max-h-[90vh] overflow-hidden rounded-3xl border border-violet-500/30 shadow-2xl transition-all duration-300"
             onClick={(e) => e.stopPropagation()}
           >
             <div
-              className={`absolute inset-0 transition-all duration-500 bg-gradient-to-br ${activeScraperTab === '9anime'
-                ? 'from-indigo-600/85 via-purple-600/85 to-pink-500/80'
-                : activeScraperTab === 'animesuge'
-                  ? 'from-violet-600/85 via-indigo-600/85 to-purple-500/80'
-                  : 'from-rose-600/85 via-red-600/85 to-amber-500/80'
-                }`}
+              className="absolute inset-0 transition-all duration-500 bg-gradient-to-br from-indigo-950/95 via-purple-950/90 to-slate-950/95"
             />
             <div className="absolute inset-0 opacity-25 bg-[radial-gradient(circle_at_bottom_right,_#fff7,_#ffffff00_45%)]" />
 
             <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-6 py-5 border-b border-white/20 backdrop-blur-xl">
               <div className="flex items-center gap-3">
-                <div className={`w-12 h-12 rounded-2xl bg-white/20 flex items-center justify-center shadow-lg transition-all duration-300 ${activeScraperTab === 'reanime' ? 'animate-pulse' : ''
-                  }`}>
-                  <i className={`text-white text-2xl transition-all duration-300 ${activeScraperTab === '9anime' ? 'ri-search-line' : activeScraperTab === 'reanime' ? 'ri-fire-line' : activeScraperTab === 'sanjianime' ? 'ri-play-circle-line' : 'ri-vidicon-line'
-                    }`}></i>
+                <div className="w-12 h-12 rounded-2xl bg-white/20 flex items-center justify-center shadow-lg">
+                  <i className="text-white text-2xl ri-flashlight-line"></i>
                 </div>
                 <div>
                   <h2 className="text-2xl font-bold text-white drop-shadow">
-                    {activeScraperTab === '9anime' ? '9Anime Scraper' : activeScraperTab === 'reanime' ? 'Re:ANIME Scraper' : activeScraperTab === 'sanjianime' ? 'Sanji Anime Scraper' : 'AnimeSuge.cz Scraper'}
+                    Unified Scraper Hub
                   </h2>
-                  <p className="text-white/80 text-sm">Streamed progress with SSE</p>
+                  <p className="text-white/80 text-sm">
+                    Next-Gen Multi-Source Engine & SSE Streaming
+                  </p>
                 </div>
-              </div>
-
-              {/* Scraper Selector Tabs */}
-              <div className="flex items-center gap-2 bg-black/20 p-1 rounded-2xl border border-white/10 backdrop-blur-md">
-                <button
-                  onClick={() => setActiveScraperTab('9anime')}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all duration-300 flex items-center gap-1.5 ${activeScraperTab === '9anime'
-                    ? 'bg-white text-indigo-700 shadow-md scale-105'
-                    : 'text-white/80 hover:text-white hover:bg-white/10'
-                    }`}
-                >
-                  <i className="ri-tv-line"></i>
-                  9Anime.org.lv
-                </button>
-                <button
-                  onClick={() => setActiveScraperTab('reanime')}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all duration-300 flex items-center gap-1.5 ${activeScraperTab === 'reanime'
-                    ? 'bg-white text-rose-700 shadow-md scale-105'
-                    : 'text-white/80 hover:text-white hover:bg-white/10'
-                    }`}
-                >
-                  <i className="ri-fire-line"></i>
-                  Re:ANIME
-                </button>
-                <button
-                  onClick={() => setActiveScraperTab('sanjianime')}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all duration-300 flex items-center gap-1.5 ${activeScraperTab === 'sanjianime'
-                    ? 'bg-white text-cyan-700 shadow-md scale-105'
-                    : 'text-white/80 hover:text-white hover:bg-white/10'
-                    }`}
-                >
-                  <i className="ri-play-circle-line"></i>
-                  Sanji Anime
-                </button>
-                <button
-                  onClick={() => setActiveScraperTab('animesuge')}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all duration-300 flex items-center gap-1.5 ${activeScraperTab === 'animesuge'
-                    ? 'bg-white text-violet-700 shadow-md scale-105'
-                    : 'text-white/80 hover:text-white hover:bg-white/10'
-                    }`}
-                >
-                  <i className="ri-vidicon-line"></i>
-                  AnimeSuge.cz
-                </button>
               </div>
 
               <button
@@ -2019,15 +1976,7 @@ This action cannot be undone.`,
 
             <div className="relative p-6 overflow-y-auto max-h-[calc(90vh-90px)] bg-white/5 backdrop-blur-xl">
               <div className="rounded-2xl border border-white/15 bg-white/10 p-4 shadow-lg">
-                {activeScraperTab === '9anime' ? (
-                  <NineAnimeScraperComponent initialSelectedAnime={selectedAnimeForScraping} />
-                ) : activeScraperTab === 'reanime' ? (
-                  <ReAnimeScraperComponent initialSelectedAnime={selectedAnimeForScraping} />
-                ) : activeScraperTab === 'sanjianime' ? (
-                  <SanjiAnimeScraperComponent initialSelectedAnime={selectedAnimeForScraping} />
-                ) : (
-                  <AnimeSugeScraperComponent initialSelectedAnime={selectedAnimeForScraping} />
-                )}
+                <UnifiedScraperHub initialSelectedAnime={selectedAnimeForScraping} />
               </div>
             </div>
           </motion.div>

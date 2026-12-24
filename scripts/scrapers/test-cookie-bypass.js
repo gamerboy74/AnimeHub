@@ -1,11 +1,15 @@
 /**
- * Step 1: Re-authenticate via Chrome CDP
- * Close all currently open Google Chrome windows on your computer.
- * Open PowerShell and start Chrome in debugging mode:
- * powershell
+ * Step 1: Re-authenticate via Brave or Chrome CDP
+ * Close all currently open browser windows (or use a dedicated profile).
+ * Open PowerShell and start Brave (or Chrome) in debugging mode:
+ *
+ * For Brave:
+ * Start-Process "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe" -ArgumentList "--remote-debugging-port=9222 --user-data-dir=C:\Users\gboy3\brave-dev-profile"
+ *
+ * For Chrome:
  * Start-Process "C:\Program Files\Google\Chrome\Application\chrome.exe" -ArgumentList "--remote-debugging-port=9222 --user-data-dir=C:\Users\gboy3\chrome-dev-profile"
- * Run the session synchronizer script:
- * bash
+ *
+ * Then run this script:
  * node test-cookie-bypass.js
  */
 
@@ -19,13 +23,13 @@ const __dirname = dirname(__filename);
 const STATE_PATH = join(__dirname, "..", "..", "server", "cf-state.json");
 
 async function extractClearanceCookies() {
-  console.log("🔌 Connecting to your running Chrome browser via CDP on port 9222...");
-  console.log("💡 Tip: Make sure you launched Chrome with: --remote-debugging-port=9222 --user-data-dir=\"C:\\Users\\gboy3\\chrome-dev-profile\"");
+  console.log("🔌 Connecting to your running browser (Brave / Chrome) via CDP on port 9222...");
+  console.log("💡 Tip: Make sure Brave or Chrome was started with --remote-debugging-port=9222");
   
   let cdpBrowser;
   try {
     cdpBrowser = await chromium.connectOverCDP("http://127.0.0.1:9222");
-    console.log("✅ Connected successfully to Chrome!");
+    console.log("✅ Connected successfully to browser!");
 
     const contexts = cdpBrowser.contexts();
     if (contexts.length === 0) {

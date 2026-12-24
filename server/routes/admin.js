@@ -3,10 +3,11 @@ import axios from "axios";
 import { supabase } from "../config/supabase.js";
 import { cacheGet, cacheSet, cacheInvalidateAnime, cacheMiddleware } from "../services/cache.js";
 import { NineAnimeScraperService } from "../scrapers/nineanime.js";
-import { formatDuration, episodeScheduler } from "../services/scheduler.js";
-import { productionScheduler } from "../services/production-scheduler.js";
+import { formatDuration, productionScheduler } from "../services/production-scheduler.js";
 import { redisClient } from "../services/bull-queue.js";
 import { requireAdmin } from "../middleware/auth.js";
+import { AnimeRelationsManager } from "../services/anime-relations-manager.js";
+import { AnimeGenresManager, CANONICAL_GENRES } from "../services/anime-genres-manager.js";
 
 const router = express.Router();
 
@@ -152,14 +153,14 @@ router.post("/anime", async (req, res) => {
     try {
       if (productionScheduler.enabled) {
         if (redisClient.isOpen) {
-          productionScheduler.enqueueAnimeEpisodes(data).catch(err => 
+          productionScheduler.enqueueAnimeEpisodes(data).catch(err =>
             console.error("Immediate production enqueuing failed:", err.message)
           );
         } else {
-          episodeScheduler.runScrapeForAnimeInBackground(data);
+          productionScheduler.runScrapeForAnimeInBackground(data);
         }
       } else {
-        episodeScheduler.runScrapeForAnimeInBackground(data);
+        productionScheduler.runScrapeForAnimeInBackground(data);
       }
     } catch (schedErr) {
       console.warn("⚠️ Immediate scraping scheduling failed for new anime:", schedErr.message);
@@ -284,6 +285,228 @@ router.put("/anime-requests/:id", async (req, res) => {
     res.status(500).json({ success: false, error: error.message });
   }
 });
+
+// ─── ANIME RELATIONS MANAGEMENT ENDPOINTS ─────────────────────────────
+
+// 1. Scan and diagnose anime relations
+router.get("/relations/scan", async (req, res) => {
+  try {
+    const result = await AnimeRelationsManager.scanRelations();
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin relations scan error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.post("/relations/scan", async (req, res) => {
+  try {
+    const result = await AnimeRelationsManager.scanRelations();
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin relations scan error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 2. Auto-link relations to local anime in catalog
+router.post("/relations/auto-link", async (req, res) => {
+  try {
+    const result = await AnimeRelationsManager.autoLinkLocalAnime();
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin auto-link relations error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 3. Fix missing reciprocal (bidirectional) relations
+router.post("/relations/fix-bidirectional", async (req, res) => {
+  try {
+    const result = await AnimeRelationsManager.fixReciprocalRelations();
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin fix reciprocal relations error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 4. Auto-detect franchise seasons and chronological links by title
+router.post("/relations/auto-franchise", async (req, res) => {
+  try {
+    const result = await AnimeRelationsManager.autoDetectFranchiseRelations();
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin auto-franchise error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 5. Sync external relations for a specific anime
+router.post("/relations/fetch-external", async (req, res) => {
+  try {
+    const { animeId, malId, title } = req.body;
+    if (!animeId) {
+      return res.status(400).json({ success: false, error: "animeId is required" });
+    }
+    const result = await AnimeRelationsManager.syncExternalRelations(animeId, malId, title);
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin fetch external relations error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 6. Batch sync missing relations for anime that have 0 relations
+router.post("/relations/batch-sync-missing", async (req, res) => {
+  try {
+    const limit = Math.min(25, Number(req.body.limit) || 10);
+    const result = await AnimeRelationsManager.batchSyncMissingRelations(limit);
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin batch sync missing relations error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 7. Get full relation tree for a single anime
+router.get("/relations/anime/:animeId", async (req, res) => {
+  try {
+    const result = await AnimeRelationsManager.getAnimeRelationsTree(req.params.animeId);
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin get anime relations tree error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 8. Create manual relation
+router.post("/relations/create", async (req, res) => {
+  try {
+    const { sourceAnimeId, targetAnimeId, relationType, createReciprocal = true } = req.body;
+    if (!sourceAnimeId || !targetAnimeId || !relationType) {
+      return res.status(400).json({ success: false, error: "sourceAnimeId, targetAnimeId, and relationType are required" });
+    }
+    const result = await AnimeRelationsManager.createManualRelation(sourceAnimeId, targetAnimeId, relationType, createReciprocal);
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin create manual relation error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 9. Delete relation
+router.delete("/relations/:id", async (req, res) => {
+  try {
+    const deleteReciprocal = req.query.deleteReciprocal === 'true' || req.body?.deleteReciprocal === true;
+    const result = await AnimeRelationsManager.deleteRelation(req.params.id, deleteReciprocal);
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin delete relation error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════
+// ANIME GENRES FIXER & HARMONIZER ROUTES
+// ═══════════════════════════════════════════════════════════
+
+// 1. Scan genres diagnostics
+router.get("/genres/scan", async (req, res) => {
+  try {
+    const result = await AnimeGenresManager.scanGenres();
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin genres scan error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 2. Sanitize & normalize catalog genres
+router.post("/genres/sanitize", async (req, res) => {
+  try {
+    const result = await AnimeGenresManager.sanitizeGenres();
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin genres sanitize error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 3. Harmonize franchise season genres
+router.post("/genres/harmonize-franchises", async (req, res) => {
+  try {
+    const result = await AnimeGenresManager.harmonizeFranchiseGenres();
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin genres harmonize error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 4. Enrich genres from AniList
+router.post("/genres/enrich-external", async (req, res) => {
+  try {
+    const limit = Number(req.body.limit) || 20;
+    const animeId = req.body.animeId || null;
+    const result = await AnimeGenresManager.enrichFromAniList(limit, animeId);
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin genres enrich error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 5. Merge or rename a genre globally
+router.post("/genres/merge-rename", async (req, res) => {
+  try {
+    const { sourceGenre, targetGenre } = req.body;
+    if (!sourceGenre || !targetGenre) {
+      return res.status(400).json({ success: false, error: "sourceGenre and targetGenre are required" });
+    }
+    const result = await AnimeGenresManager.mergeOrRenameGenre(sourceGenre, targetGenre);
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin genres merge/rename error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 6. Batch add or remove a genre
+router.post("/genres/batch-modify", async (req, res) => {
+  try {
+    const { action, genre, animeIds } = req.body;
+    if (!action || !genre || !Array.isArray(animeIds)) {
+      return res.status(400).json({ success: false, error: "action (add|remove), genre, and animeIds array are required" });
+    }
+    const result = await AnimeGenresManager.batchModifyGenre({ action, genre, animeIds });
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin genres batch modify error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 7. Update genres for a single anime
+router.put("/genres/anime/:id", async (req, res) => {
+  try {
+    const { genres } = req.body;
+    if (!Array.isArray(genres)) {
+      return res.status(400).json({ success: false, error: "genres array is required" });
+    }
+    const result = await AnimeGenresManager.updateAnimeGenres(req.params.id, genres);
+    res.json(result);
+  } catch (error) {
+    console.error("❌ Admin genres update error:", error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 8. Get canonical genres list
+router.get("/genres/canonical", (req, res) => {
+  res.json({ success: true, canonicalGenres: CANONICAL_GENRES });
+});
+
 
 // Start large anime scraping job
 router.post("/start-large-scrape", async (req, res) => {

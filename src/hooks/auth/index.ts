@@ -180,6 +180,8 @@ export function useAuth() {
     error,
     signUp,
     signIn,
+    register: signUp,
+    login: signIn,
     signInWithGoogle,
     signInWithGitHub,
     signOut,

@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion } from 'framer-motion';
+import { apiClient } from '../../../utils/api/client';
 
 interface SchedulerStatus {
   enabled: boolean;
@@ -31,60 +32,69 @@ export default function EpisodeScheduler() {
   const [toggling, setToggling] = useState(false);
   const [triggering, setTriggering] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
+  // Track mount state so delayed setTimeout callbacks never setState after unmount
+  const mountedRef = useRef(true);
+  // Track setTimeout IDs from handleTrigger so we can cancel them on unmount
+  const triggerTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   const fetchStatus = useCallback(async () => {
     try {
-      const res = await fetch('/api/scheduler/status');
-      const data = await res.json();
-      if (data.success) {
+      const data = await apiClient.get<SchedulerStatus & { success: boolean }>('/api/scheduler/status');
+      if (mountedRef.current && data?.success) {
         setStatus(data);
       }
     } catch {
       // Server might not be running
     } finally {
-      setLoading(false);
+      if (mountedRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     fetchStatus();
     const interval = setInterval(fetchStatus, 15000); // Poll every 15s
-    return () => clearInterval(interval);
+
+    return () => {
+      mountedRef.current = false;
+      clearInterval(interval);
+      // Cancel any pending trigger-poll timers
+      triggerTimersRef.current.forEach(clearTimeout);
+      triggerTimersRef.current = [];
+    };
   }, [fetchStatus]);
 
   const handleToggle = async () => {
     if (!status) return;
     setToggling(true);
     try {
-      const res = await fetch('/api/scheduler/toggle', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: !status.enabled }),
+      const data = await apiClient.post<{ success: boolean; enabled: boolean }>('/api/scheduler/toggle', {
+        enabled: !status.enabled,
       });
-      const data = await res.json();
-      if (data.success) {
+      if (mountedRef.current && data?.success) {
         setStatus(prev => prev ? { ...prev, enabled: data.enabled } : null);
       }
     } catch {
       // ignore
     } finally {
-      setToggling(false);
+      if (mountedRef.current) setToggling(false);
     }
   };
 
   const handleTrigger = async () => {
     setTriggering(true);
     try {
-      await fetch('/api/scheduler/run', { method: 'POST' });
-      // Poll more frequently while running
-      setTimeout(fetchStatus, 2000);
-      setTimeout(fetchStatus, 5000);
-      setTimeout(fetchStatus, 10000);
-      setTimeout(fetchStatus, 20000);
+      await apiClient.post('/api/scheduler/run');
+      // Poll more frequently while running, but track timer IDs so they
+      // can be cancelled if the component unmounts before they fire.
+      [2000, 5000, 10000, 20000].forEach(delay => {
+        const id = setTimeout(fetchStatus, delay);
+        triggerTimersRef.current.push(id);
+      });
     } catch {
       // ignore
     } finally {
-      setTriggering(false);
+      if (mountedRef.current) setTriggering(false);
     }
   };
 

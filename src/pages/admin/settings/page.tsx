@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { AdminService, type AdminSettings } from '../../../services/admin';
 import { SparkleLoadingSpinner } from '../../../components/base/LoadingSpinner';
+import { apiClient } from '../../../utils/api/client';
 
 export default function AdminSettings() {
   const savingRef = useRef({ scrapers: false, global: false });
@@ -101,23 +102,20 @@ export default function AdminSettings() {
   const fetchScrapersData = async (showLoading = false) => {
     try {
       if (showLoading) setLoadingScrapers(true);
-      const API_BASE = import.meta.env.DEV ? '' : (import.meta.env.VITE_BACKEND_URL || '');
 
       // 1. Fetch scraper configs (Only on initial load or explicitly asked, never on background poll)
       if (showLoading && !savingRef.current.scrapers) {
-        const resConfig = await fetch(`${API_BASE}/api/scheduler/scrapers`);
-        const dataConfig = await resConfig.json();
-        if (dataConfig.success) {
+        const dataConfig = await apiClient.get('/api/scheduler/scrapers');
+        if (dataConfig?.success) {
           setScrapers(dataConfig.scrapers);
         } else {
-          throw new Error(dataConfig.error || 'Failed to load scraper configurations');
+          throw new Error(dataConfig?.error || 'Failed to load scraper configurations');
         }
       }
 
       // 2. Fetch scheduler status
-      const resStatus = await fetch(`${API_BASE}/api/scheduler/status`);
-      const dataStatus = await resStatus.json();
-      if (dataStatus.success) {
+      const dataStatus = await apiClient.get('/api/scheduler/status');
+      if (dataStatus?.success) {
         if (!savingRef.current.global) {
           setGlobalSwitch(dataStatus.enabled);
         }
@@ -125,16 +123,14 @@ export default function AdminSettings() {
       }
 
       // 3. Fetch scraper stats & queue stats
-      const resStats = await fetch(`${API_BASE}/api/scheduler/queue/stats`);
-      const dataStats = await resStats.json();
-      if (dataStats.success) {
+      const dataStats = await apiClient.get('/api/scheduler/queue/stats');
+      if (dataStats?.success) {
         setScraperStats(dataStats.scrapers || {});
       }
 
       // 4. Fetch logs
-      const resLogs = await fetch(`${API_BASE}/api/scheduler/logs`);
-      const dataLogs = await resLogs.json();
-      if (dataLogs.success) {
+      const dataLogs = await apiClient.get('/api/scheduler/logs');
+      if (dataLogs?.success) {
         setLogs(dataLogs.logs || []);
       }
     } catch (err) {
@@ -175,14 +171,8 @@ export default function AdminSettings() {
         setSuccess(null);
       }
       const finalConfigs = Array.isArray(configsToSave) ? configsToSave : scrapers;
-      const API_BASE = import.meta.env.DEV ? '' : (import.meta.env.VITE_BACKEND_URL || '');
-      const res = await fetch(`${API_BASE}/api/scheduler/scrapers`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scrapers: finalConfigs }),
-      });
-      const data = await res.json();
-      if (data.success) {
+      const data = await apiClient.post('/api/scheduler/scrapers', { scrapers: finalConfigs });
+      if (data?.success) {
         // Only sync from server on explicit Save Config button press.
         // For auto-saves (toggle), trust the local optimistic state — syncing from
         // server would overwrite any newer toggle the user may have made during the
@@ -193,7 +183,7 @@ export default function AdminSettings() {
           setTimeout(() => setSuccess(null), 3000);
         }
       } else {
-        throw new Error(data.error || 'Failed to save scraper configurations');
+        throw new Error(data?.error || 'Failed to save scraper configurations');
       }
     } catch (err) {
       console.error('Failed to save scrapers:', err);
@@ -210,19 +200,12 @@ export default function AdminSettings() {
     try {
       savingRef.current.global = true;
       const newStatus = !globalSwitch;
-      const API_BASE = import.meta.env.DEV ? '' : (import.meta.env.VITE_BACKEND_URL || '');
-      const res = await fetch(`${API_BASE}/api/scheduler/toggle`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: newStatus }),
-      });
-      const data = await res.json();
-      if (data.success) {
+      const data = await apiClient.post('/api/scheduler/toggle', { enabled: newStatus });
+      if (data?.success) {
         setGlobalSwitch(data.enabled);
         // Refresh logs
-        const resLogs = await fetch(`${API_BASE}/api/scheduler/logs`);
-        const dataLogs = await resLogs.json();
-        if (dataLogs.success) setLogs(dataLogs.logs || []);
+        const dataLogs = await apiClient.get('/api/scheduler/logs');
+        if (dataLogs?.success) setLogs(dataLogs.logs || []);
       }
     } catch (err) {
       console.error('Failed to toggle global switch:', err);
@@ -235,12 +218,8 @@ export default function AdminSettings() {
     try {
       setError(null);
       setSuccess(null);
-      const API_BASE = import.meta.env.DEV ? '' : (import.meta.env.VITE_BACKEND_URL || '');
-      const res = await fetch(`${API_BASE}/api/scheduler/reset-metrics`, {
-        method: 'POST',
-      });
-      const data = await res.json();
-      if (data.success) {
+      const data = await apiClient.post('/api/scheduler/reset-metrics');
+      if (data?.success) {
         setSuccess('Pipeline metrics and system logs reset successfully!');
         setTimeout(() => setSuccess(null), 3000);
         fetchScrapersData(false);
@@ -256,15 +235,13 @@ export default function AdminSettings() {
       setRunningManualCheck(true);
       setError(null);
       setSuccess(null);
-      const API_BASE = import.meta.env.DEV ? '' : (import.meta.env.VITE_BACKEND_URL || '');
-      const res = await fetch(`${API_BASE}/api/scheduler/run`, { method: 'POST' });
-      const data = await res.json();
-      if (data.success) {
+      const data = await apiClient.post('/api/scheduler/run');
+      if (data?.success) {
         setSuccess('Manual scheduler run triggered successfully!');
         setTimeout(() => setSuccess(null), 3000);
         fetchScrapersData(false);
       } else {
-        throw new Error(data.error || 'Failed to start scheduler run');
+        throw new Error(data?.error || 'Failed to start scheduler run');
       }
     } catch (err) {
       console.error('Failed to trigger manual run:', err);
@@ -279,10 +256,8 @@ export default function AdminSettings() {
       setResettingRateLimit(true);
       setError(null);
       setSuccess(null);
-      const API_BASE = import.meta.env.DEV ? '' : (import.meta.env.VITE_BACKEND_URL || '');
-      const res = await fetch(`${API_BASE}/api/scheduler/reset-rate-limit`, { method: 'POST' });
-      const data = await res.json();
-      if (data.success) {
+      const data = await apiClient.post('/api/scheduler/reset-rate-limit');
+      if (data?.success) {
         setSuccess('Hourly rate limit counter reset successfully!');
         setTimeout(() => setSuccess(null), 3000);
         fetchScrapersData(false);

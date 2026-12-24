@@ -7,7 +7,7 @@ import { SparkleLoadingSpinner } from '../../../components/base/LoadingSpinner'
 const PAGE_SIZE = 20
 
 interface AnimeMatchCandidate {
-  source: 'jikan'
+  source: 'jikan' | 'anilist'
   title: string
   posterUrl: string | null
   bannerUrl: string | null
@@ -71,7 +71,7 @@ function buildCandidate(
     return normalized.includes(requestNorm) || requestNorm.includes(normalized)
   })
 
-  const scoreBase = source === 'jikan' && mappedData.mal_id ? 70 : 60
+  const scoreBase = mappedData.mal_id ? 70 : 60
   const score = scoreBase + (isExactMatch ? 30 : isPartialMatch ? 15 : 0)
 
   return {
@@ -87,7 +87,7 @@ function buildCandidate(
     genres: mappedData.genres || [],
     malId: mappedData.mal_id || null,
     sourceUrl,
-    score: source === 'jikan' && mappedData.mal_id && rawData?.mal_id === mappedData.mal_id ? 100 : score,
+    score: (source === 'jikan' && mappedData.mal_id && rawData?.mal_id === mappedData.mal_id) || (source === 'anilist' && isExactMatch) ? 100 : score,
     rawData,
     mappedData,
   }
@@ -182,12 +182,39 @@ export default function AdminRequestsPage() {
         setMatchError(null)
 
         const candidates: AnimeMatchCandidate[] = []
-        const jikanSource = selectedRequest.mal_id
-          ? await AnimeImporterService.getJikanAnimeByMalId(selectedRequest.mal_id)
-          : (await AnimeImporterService.searchJikanAnime(selectedRequest.title, 1, 1))[0] || null
 
-        if (jikanSource) {
-          candidates.push(buildCandidate('jikan', jikanSource, AnimeImporterService.mapJikanToDatabase(jikanSource), selectedRequest.title))
+        // 1. Fetch from AniList (fast, highly reliable, includes idMal)
+        try {
+          const aniListResults = await AnimeImporterService.searchAniListAnime(selectedRequest.title, 5, 1)
+          for (const aniItem of aniListResults) {
+            const mapped = AnimeImporterService.mapAniListToDatabase(aniItem)
+            candidates.push(buildCandidate('anilist', aniItem, mapped, selectedRequest.title))
+          }
+        } catch (aniErr) {
+          console.warn('⚠️ AniList request match failed:', aniErr)
+        }
+
+        // 2. If mal_id is provided or discovered from top AniList result, get full Jikan metadata
+        const knownMalId = selectedRequest.mal_id || (candidates[0]?.malId)
+        if (knownMalId) {
+          try {
+            const jikanSource = await AnimeImporterService.getJikanAnimeByMalId(knownMalId)
+            if (jikanSource) {
+              candidates.push(buildCandidate('jikan', jikanSource, AnimeImporterService.mapJikanToDatabase(jikanSource), selectedRequest.title))
+            }
+          } catch (jikanErr) {
+            console.warn('⚠️ Jikan MAL ID query failed:', jikanErr)
+          }
+        } else {
+          // If no MAL ID yet, attempt Jikan search with graceful error handling
+          try {
+            const jikanResults = await AnimeImporterService.searchJikanAnime(selectedRequest.title, 3, 1)
+            for (const jikanItem of jikanResults) {
+              candidates.push(buildCandidate('jikan', jikanItem, AnimeImporterService.mapJikanToDatabase(jikanItem), selectedRequest.title))
+            }
+          } catch (jikanSearchErr) {
+            console.warn('⚠️ Jikan search failed:', jikanSearchErr)
+          }
         }
 
         const uniqueCandidates = Array.from(
@@ -397,7 +424,6 @@ export default function AdminRequestsPage() {
                 <div className="flex-1 overflow-y-auto p-4 space-y-3 custom-scrollbar">
                   {requests.map((request) => {
                     const isSelected = request.id === selectedRequestId
-                    const isAdded = request.status === 'approved'
 
                     return (
                       <button
@@ -517,7 +543,7 @@ export default function AdminRequestsPage() {
                   <div>
                     <h3 className="text-xs uppercase tracking-wider font-extrabold text-slate-400 mb-4 flex items-center gap-1.5">
                       <i className="ri-bubble-chart-line text-teal-500"></i>
-                      Jikan / MAL Matching Comparison
+                      AniList & Jikan / MAL Matching Comparison
                     </h3>
 
                     {matchLoading ? (
@@ -538,7 +564,7 @@ export default function AdminRequestsPage() {
                           <i className="ri-search-eye-line text-3xl text-slate-300 mb-2"></i>
                           <h4 className="font-bold text-slate-700 mb-1">No API Match Discovered</h4>
                           <p className="text-xs text-slate-500 max-w-xs">
-                            We couldn't find a corresponding anime on MyAnimeList. Double check the title or add an explicit MAL ID.
+                            We couldn't find a corresponding anime on AniList or MyAnimeList. Double check the title or add an explicit MAL ID.
                           </p>
                         </div>
                       </div>
@@ -561,8 +587,8 @@ export default function AdminRequestsPage() {
                                 <div className="absolute inset-0 bg-gradient-to-t from-slate-900 via-slate-900/30 to-transparent" />
 
                                 <div className="absolute top-3 left-3 flex gap-2">
-                                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-teal-500 text-white shadow-sm tracking-wider uppercase">
-                                    Jikan / MAL
+                                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold text-white shadow-sm tracking-wider uppercase ${candidate.source === 'anilist' ? 'bg-sky-600' : 'bg-teal-500'}`}>
+                                    {candidate.source === 'anilist' ? 'AniList' : 'Jikan / MAL'}
                                   </span>
                                   <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-white/95 text-slate-800 shadow-sm border border-slate-200 flex items-center gap-1">
                                     <i className="ri-heart-pulse-line text-rose-500"></i>
@@ -623,7 +649,7 @@ export default function AdminRequestsPage() {
                                     className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-sm font-bold transition-colors"
                                   >
                                     <i className="ri-external-link-line"></i>
-                                    MAL Profile
+                                    {candidate.source === 'anilist' ? 'AniList Profile' : 'MAL Profile'}
                                   </a>
                                 </div>
                               </div>

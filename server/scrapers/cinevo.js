@@ -1,30 +1,14 @@
 import { getBrowser } from "../services/queue.js";
 import { supabase } from "../config/supabase.js";
 import { extractSeasonNumber } from "../utils/seasonExtractor.js";
+import { setupScraperPage } from "../utils/resourceBlocker.js";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function decodeHtmlEntities(str) {
-  if (!str) return "";
-  return str
-    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"').replace(/&#039;/g, "'").replace(/&apos;/g, "'");
-}
-
-export function getCoreTitle(title) {
-  if (!title) return "";
-  return decodeHtmlEntities(title)
-    .toLowerCase()
-    .replace(/(?:season\s*\d+|s\d+|\d+(?:nd|rd|th|st)?\s*season)/gi, "")
-    .replace(/\b(?:movie|film|ova|ona|special|part)\b\s*\d*/gi, "")
-    .replace(/\b(?:i{1,3}|iv|v|vi{1,3}|ix|x)\b\s*$/i, "")
-    .replace(/\b\d+\b\s*$/gi, "")
-    .replace(/\b(?:dub|sub|uncensored|uncut|tv|dual[- ]audio)\b/g, " ")
-    .replace(/\([^)]*\)/g, " ").replace(/\[[^\]]*\]/g, " ")
-    .replace(/[^a-z0-9]/g, "").trim();
-}
+import { getCoreTitle, decodeHtmlEntities } from "./base.js";
+export { getCoreTitle, decodeHtmlEntities };
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CinevoScraperService
@@ -54,7 +38,7 @@ export function getCoreTitle(title) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export class CinevoScraperService {
-  static BASE_URL = "https://cinevo.site";
+  static BASE_URL = "https://cinevo.us";
   static USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
@@ -476,22 +460,10 @@ export class CinevoScraperService {
         });
 
         const page = await context.newPage();
-        await page.addInitScript(() => { try { window.open = () => null; } catch (_) {} });
-
-        // Prevent frame-busting top-level redirects from external video embeds/ads
-        await page.route("**/*", (route) => {
-          const req = route.request();
-          if (req.isNavigationRequest() && req.frame() === page.mainFrame()) {
-            const url = req.url();
-            if (url.includes("cinevo.site") || url.startsWith("about:") || url.startsWith("data:")) {
-              route.continue();
-            } else {
-              console.log(`  🚫 [Cinevo] Aborted top-level frame-busting redirect to: ${url}`);
-              route.abort();
-            }
-          } else {
-            route.continue();
-          }
+        await setupScraperPage(page, {
+          allowedNavigationDomains: ["cinevo.", "vidcore.", "2embed."],
+          blockImages: true,
+          blockStylesheets: false,
         });
 
         // Resolve the watch URL

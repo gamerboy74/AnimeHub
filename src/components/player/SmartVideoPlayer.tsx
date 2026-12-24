@@ -2049,7 +2049,6 @@ export const IframePlayer: React.FC<IframePlayerProps> = ({
             height={height}
             allowFullScreen={allowFullScreen}
             frameBorder="0"
-            sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share"
             referrerPolicy="no-referrer-when-downgrade"
             className="absolute inset-0 w-full h-full rounded-lg shadow-lg"

@@ -88,13 +88,12 @@ export default function AnimePage() {
             initial={{ opacity: 0, y: 30 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.8 }}
-            className="mb-12"
+            className="mb-8"
           >
-            <h1 className="text-3xl md:text-4xl font-bold text-teal-800 mb-4 flex items-center">
+            <h1 className="text-3xl md:text-4xl font-bold text-teal-800 flex items-center">
               <i className="ri-movie-2-line mr-3 text-green-600"></i>
               Anime Collection
             </h1>
-            <p className="text-teal-600 text-lg">Discover magical stories and enchanting adventures</p>
           </motion.div>
 
           {/* Filter Bar */}

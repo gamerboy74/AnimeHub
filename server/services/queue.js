@@ -1,3 +1,5 @@
+import fs from "fs";
+import { join } from "path";
 import { chromium } from "playwright-extra";
 import StealthPlugin from "puppeteer-extra-plugin-stealth";
 
@@ -20,6 +22,31 @@ const BREAKER_COOLDOWN_MS = parseInt(
   process.env.SCRAPER_BREAKER_COOLDOWN_MS || "30000",
   10
 );
+
+/**
+ * Automatically locate Brave browser executable on various operating systems.
+ */
+function findBraveExecutable() {
+  if (process.platform === "win32") {
+    const candidates = [
+      join(process.env.LOCALAPPDATA || "", "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      join(process.env["ProgramFiles"] || "C:\\Program Files", "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+    ];
+    for (const p of candidates) {
+      if (p && fs.existsSync(p)) return p;
+    }
+  } else if (process.platform === "linux") {
+    const candidates = ["/usr/bin/brave-browser", "/snap/bin/brave"];
+    for (const p of candidates) {
+      if (fs.existsSync(p)) return p;
+    }
+  } else if (process.platform === "darwin") {
+    const macPath = "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser";
+    if (fs.existsSync(macPath)) return macPath;
+  }
+  return null;
+}
 
 export async function getBrowser() {
   try {
@@ -45,17 +72,23 @@ export async function getBrowser() {
     if (process.env.PLAYWRIGHT_CHROMIUM_CHANNEL) {
       launchOptions.channel = process.env.PLAYWRIGHT_CHROMIUM_CHANNEL;
       console.log(`Using browser channel: ${launchOptions.channel}`);
-    } else if (process.platform === "win32") {
-      launchOptions.channel = "chrome";
-      console.log("Using system Google Chrome channel for maximum trust");
     } else if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
       launchOptions.executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
       console.log(`Using Chromium at: ${launchOptions.executablePath}`);
-    } else if (process.platform === "linux") {
-      launchOptions.executablePath = "/usr/bin/chromium-browser";
-      console.log(`Using Chromium at: ${launchOptions.executablePath}`);
     } else {
-      console.log("Using Playwright's bundled Chromium");
+      const bravePath = findBraveExecutable();
+      if (bravePath) {
+        launchOptions.executablePath = bravePath;
+        console.log(`🦁 Using Brave Browser for ad-blocking and stealth at: ${bravePath}`);
+      } else if (process.platform === "win32") {
+        launchOptions.channel = "chrome";
+        console.log("Using system Google Chrome channel for maximum trust");
+      } else if (process.platform === "linux") {
+        launchOptions.executablePath = "/usr/bin/chromium-browser";
+        console.log(`Using Chromium at: ${launchOptions.executablePath}`);
+      } else {
+        console.log("Using Playwright's bundled Chromium");
+      }
     }
 
     sharedBrowser = await chromium.launch(launchOptions);

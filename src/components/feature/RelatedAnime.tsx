@@ -23,7 +23,7 @@ export default function RelatedAnime({ animeId, currentTitle, currentGenres: _cu
 
     switch (activeTab) {
       case 'sequels': {
-        const sequelRelations = relatedAnime.filter(rel => rel.relation_type === 'sequel')
+        const sequelRelations = relatedAnime.filter(rel => rel.relation_type?.toLowerCase() === 'sequel')
         const sequelAnime = sequelRelations
           .map(rel => rel.related_anime)
           .filter((item): item is NonNullable<typeof item> => !!item)
@@ -57,7 +57,7 @@ export default function RelatedAnime({ animeId, currentTitle, currentGenres: _cu
       }
       
       case 'prequels': {
-        const prequelRelations = relatedAnime.filter(rel => rel.relation_type === 'prequel')
+        const prequelRelations = relatedAnime.filter(rel => rel.relation_type?.toLowerCase() === 'prequel')
         const prequelAnime = prequelRelations
           .map(rel => rel.related_anime)
           .filter((item): item is NonNullable<typeof item> => !!item)
@@ -92,9 +92,14 @@ export default function RelatedAnime({ animeId, currentTitle, currentGenres: _cu
       case 'ovas': {
         // Get OVAs, movies, specials, and ONAs from related anime relations
         const relatedOvas = relatedAnime
+          .filter(rel => {
+            const rt = rel.relation_type?.toLowerCase() || ''
+            const type = rel.related_anime?.type?.toLowerCase() || ''
+            return ['side_story', 'spin_off', 'alternative', 'alternative_setting', 'alternative_version', 'parent', 'other', 'ova', 'movie', 'special', 'summary'].includes(rt) ||
+              ['ova', 'movie', 'special', 'ona'].includes(type)
+          })
           .map(rel => rel.related_anime)
           .filter((item): item is NonNullable<typeof item> => !!item)
-          .filter(anime => ['ova', 'movie', 'special', 'ona'].includes(anime.type?.toLowerCase()))
         
         // And from title-similar anime (franchise matches)
         const titleSimilarOvas = titleSimilarAnime.filter(anime =>

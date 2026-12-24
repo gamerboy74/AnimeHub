@@ -481,8 +481,11 @@ export async function scrapeAndSaveEpisode(anime, ep) {
               // Cache watch URL if found and successful
               if (scraperRes.watchUrl) {
                 try {
-                  if (anime.scraper_urls?.[cacheKey] !== scraperRes.watchUrl) {
-                    newScraperUrlsToCache[cacheKey] = scraperRes.watchUrl;
+                  const urlObj = new URL(scraperRes.watchUrl);
+                  urlObj.pathname = urlObj.pathname.replace(/\/episode-\d+\/?$/i, "");
+                  const baseWatchUrl = urlObj.toString();
+                  if (anime.scraper_urls?.[cacheKey] !== baseWatchUrl) {
+                    newScraperUrlsToCache[cacheKey] = baseWatchUrl;
                   }
                 } catch (e) {
                   console.warn("    ⚠️ Sanji Anime cache save failed:", e.message);

@@ -49,10 +49,11 @@ export function useAuthGuard(path: string): { canAccess: boolean; redirect?: Rea
 export function useAdminGuard(path: string): { canAccess: boolean; redirect?: React.ReactElement } {
   const user = useCurrentUser();
   const { isAdmin, loading } = useAdmin();
+  const { isInitialized } = useAuthContext();
   const metadata = getRouteMetadata(path);
   const location = useLocation();
 
-  if (loading) {
+  if (loading || !isInitialized) {
     // Still checking admin status
     return { canAccess: true };
   }

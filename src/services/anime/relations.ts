@@ -35,41 +35,88 @@ export interface AnimeCharacter {
 }
 
 export class AnimeRelationsService {
-  // Get related anime by relation type
+  // Get related anime by relation type (with robust batch resolving & external fallback)
   static async getRelatedAnime(animeId: string, relationTypes?: string[]): Promise<AnimeRelation[]> {
     try {
       let query = supabase
         .from('anime_relations')
-        .select(`
-          *,
-          related_anime:anime!anime_relations_related_anime_id_fkey (
-            id,
-            title,
-            title_japanese,
-            poster_url,
-            banner_url,
-            year,
-            type,
-            status,
-            total_episodes,
-            rating,
-            genres
-          )
-        `)
+        .select('*')
         .eq('anime_id', animeId)
 
       if (relationTypes && relationTypes.length > 0) {
-        query = query.in('relation_type', relationTypes)
+        const allVariants = [
+          ...relationTypes.map(t => t.toLowerCase()),
+          ...relationTypes.map(t => t.toUpperCase()),
+          ...relationTypes.map(t => t.toUpperCase().replace(/\s+/g, '_')),
+        ]
+        query = query.in('relation_type', Array.from(new Set(allVariants)))
       }
 
-      const { data, error } = await query.order('created_at', { ascending: false })
+      const { data: rawRelations, error } = await query.order('created_at', { ascending: false })
 
       if (error) {
         console.error('Error fetching related anime:', error)
         return []
       }
 
-      return data || []
+      if (!rawRelations || rawRelations.length === 0) return []
+
+      const isUuid = (s: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s || '')
+      const targetUuids = rawRelations.filter(r => isUuid(r.related_anime_id)).map(r => r.related_anime_id)
+      const targetMalIds = rawRelations.filter(r => r.mal_id).map(r => Number(r.mal_id))
+
+      const localAnimeMap = new Map<string, any>()
+      const malAnimeMap = new Map<number, any>()
+
+      if (targetUuids.length > 0 || targetMalIds.length > 0) {
+        const filters: string[] = []
+        if (targetUuids.length > 0) filters.push(`id.in.(${targetUuids.join(',')})`)
+        if (targetMalIds.length > 0) filters.push(`mal_id.in.(${targetMalIds.join(',')})`)
+
+        const { data: matchedAnime } = await supabase
+          .from('anime')
+          .select('id, title, title_japanese, poster_url, banner_url, year, type, status, total_episodes, rating, genres, mal_id')
+          .or(filters.join(','))
+
+        if (matchedAnime) {
+          matchedAnime.forEach(a => {
+            localAnimeMap.set(a.id, a)
+            if (a.mal_id) malAnimeMap.set(Number(a.mal_id), a)
+          })
+        }
+      }
+
+      return rawRelations.map((r: any) => {
+        let local = null
+        if (isUuid(r.related_anime_id) && localAnimeMap.has(r.related_anime_id)) {
+          local = localAnimeMap.get(r.related_anime_id)
+        } else if (r.mal_id && malAnimeMap.has(Number(r.mal_id))) {
+          local = malAnimeMap.get(Number(r.mal_id))
+        }
+
+        const normalizedType = (r.relation_type || 'other').toLowerCase()
+
+        const relatedMedia = local ? {
+          ...local,
+          is_external: false
+        } : {
+          id: r.related_anime_id,
+          title: r.title || 'Related Media',
+          poster_url: r.poster_url,
+          year: r.year || 0,
+          type: (r.format || 'other').toLowerCase(),
+          status: (r.status || 'finished').toLowerCase(),
+          total_episodes: r.episodes,
+          genres: [],
+          is_external: true
+        }
+
+        return {
+          ...r,
+          relation_type: normalizedType,
+          related_anime: relatedMedia
+        }
+      })
     } catch (error) {
       console.error('Error in getRelatedAnime:', error)
       return []

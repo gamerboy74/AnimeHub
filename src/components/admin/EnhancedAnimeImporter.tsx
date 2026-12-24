@@ -58,7 +58,7 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
     rating: '',
     sortBy: 'relevance'
   });
-  const [batchSize, setBatchSize] = useState(5);
+  const [batchSize, setBatchSize] = useState(6);
   const [autoImport, setAutoImport] = useState(false);
   const [importHistory, setImportHistory] = useState<any[]>([]);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -70,6 +70,7 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
   const [trendingPage, setTrendingPage] = useState(1);
   const [seasonalPage, setSeasonalPage] = useState(1);
   const [canLoadMoreResults, setCanLoadMoreResults] = useState(false);
+  const [lastSearchQuery, setLastSearchQuery] = useState('');
   const [dbAnimeList, setDbAnimeList] = useState<any[]>([]);
   const [selectedDbAnimeId, setSelectedDbAnimeId] = useState<string>('');
 
@@ -214,18 +215,6 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
             .select('title, title_english, title_romaji, title_japanese, mal_id')
             .in('title_english', candidateTitles)
         );
-        queries.push(
-          supabase
-            .from('anime')
-            .select('title, title_english, title_romaji, title_japanese, mal_id')
-            .in('title_romaji', candidateTitles)
-        );
-        queries.push(
-          supabase
-            .from('anime')
-            .select('title, title_english, title_romaji, title_japanese, mal_id')
-            .in('title_japanese', candidateTitles)
-        );
       }
 
       const queryResults = await Promise.all(queries);
@@ -279,6 +268,7 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
       setCanLoadMoreResults(false);
       setMessage(null);
       setScrapingAnimeId(null);
+      setLastSearchQuery(query);
     }
 
     try {
@@ -291,13 +281,43 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
         results = await AnimeImporterService.searchAniListAnime(query, pageSize, page);
       }
 
+      const hasNext = Boolean((results as any).pageInfo?.hasNextPage ?? (results.length >= pageSize));
       const filteredResults = await filterExistingAnimeResults(applyFiltersToResults(mapApiResults(results, source)));
-      setSearchResults(prev => append ? [...prev, ...filteredResults] : filteredResults);
+
+      setSearchResults(prev => {
+        if (!append) return filteredResults;
+        const seen = new Set<string>();
+        prev.forEach(item => {
+          if (item.mal_id) seen.add(`mal-${item.mal_id}`);
+          if (item.title) seen.add(`title-${item.title.toLowerCase().trim()}`);
+        });
+        const uniqueNew = filteredResults.filter(item => {
+          const malKey = item.mal_id ? `mal-${item.mal_id}` : null;
+          const titleKey = item.title ? `title-${item.title.toLowerCase().trim()}` : null;
+          if (malKey && seen.has(malKey)) return false;
+          if (titleKey && seen.has(titleKey)) return false;
+          if (malKey) seen.add(malKey);
+          if (titleKey) seen.add(titleKey);
+          return true;
+        });
+        return [...prev, ...uniqueNew];
+      });
+
       setSearchPage(page);
-      setCanLoadMoreResults(results.length === pageSize);
+      setCanLoadMoreResults(hasNext);
+
+      if (append) {
+        if (filteredResults.length === 0) {
+          setMessage(`Page ${page}: All ${results.length} items from ${source} are already in your catalog.${hasNext ? ' Click "Load Additional" again to check the next page.' : ' No further items.'}`);
+        } else {
+          setMessage(`Page ${page}: Added ${filteredResults.length} new anime to the list (${results.length - filteredResults.length} already in catalog).`);
+        }
+      } else if (results.length > 0 && filteredResults.length === 0) {
+        setMessage(`All ${results.length} items found for "${query}" are already imported in your catalog.`);
+      }
     } catch (error) {
       console.error('Search error:', error);
-      alert(`Search failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      setMessage(`Search failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
     } finally {
       setIsSearching(false);
     }
@@ -391,7 +411,7 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
     setImportProgress({
       total: selectedAnime.length,
       completed: 0,
-      current: '',
+      current: 'Analyzing selection...',
       percentage: 0
     });
 
@@ -404,9 +424,73 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
         duplicates: []
       };
 
-      const currentBatchSize = batchSize || 3;
-      for (let i = 0; i < selectedAnime.length; i += currentBatchSize) {
-        const batch = selectedAnime.slice(i, i + currentBatchSize);
+      // 1. Fast bulk duplicate check across all selected anime in 1-2 SQL queries
+      setMessage(`🔍 Checking database for existing titles (${selectedAnime.length} items)...`);
+      const candidates = selectedAnime.map(anime => {
+        const mappedData = anime.source === 'jikan'
+          ? AnimeImporterService.mapJikanToDatabase(anime.originalData)
+          : AnimeImporterService.mapAniListToDatabase(anime.originalData);
+        return {
+          mal_id: mappedData.mal_id,
+          title: mappedData.title,
+          title_english: mappedData.title_english,
+          title_romaji: mappedData.title_romaji,
+          title_japanese: mappedData.title_japanese,
+        };
+      });
+
+      const { existingMalIds, existingTitles } = await AnimeImporterService.bulkCheckDuplicateAnime(candidates);
+
+      // Separate into duplicates and items to import
+      const toImport: typeof selectedAnime = [];
+      for (const anime of selectedAnime) {
+        const mappedData = anime.source === 'jikan'
+          ? AnimeImporterService.mapJikanToDatabase(anime.originalData)
+          : AnimeImporterService.mapAniListToDatabase(anime.originalData);
+
+        const malId = mappedData.mal_id;
+        const titleLower = mappedData.title?.toLowerCase().trim();
+        const engLower = mappedData.title_english?.toLowerCase().trim();
+        const romajiLower = mappedData.title_romaji?.toLowerCase().trim();
+
+        const isDuplicate = Boolean(
+          (malId && existingMalIds.has(malId)) ||
+          (titleLower && existingTitles.has(titleLower)) ||
+          (engLower && existingTitles.has(engLower)) ||
+          (romajiLower && existingTitles.has(romajiLower))
+        );
+
+        if (isDuplicate) {
+          results.skipped++;
+          results.duplicates.push(anime.title);
+        } else {
+          toImport.push(anime);
+        }
+      }
+
+      // Update initial progress with skipped items
+      let completedCount = results.skipped;
+      setImportProgress({
+        total: selectedAnime.length,
+        completed: completedCount,
+        current: toImport.length > 0
+          ? `Importing ${toImport.length} new anime (${results.skipped} duplicates skipped)...`
+          : `All ${selectedAnime.length} selected anime already exist in your catalog`,
+        percentage: Math.round((completedCount / selectedAnime.length) * 100)
+      });
+
+      // 2. Import new anime in parallel batches
+      const currentBatchSize = Math.max(batchSize || 6, 1);
+      const importOptions = {
+        skipDuplicateCheck: true,
+        isNewAnime: true,
+        skipAutoScrape: true,       // Prevent scraper thrashing during bulk import
+        skipTitleEnrichment: true,  // Avoid Jikan 429 rate limit spam; titles can be backfilled via Maintenance tab
+        awaitSecondaryData: false   // Fire-and-forget AniList secondary data
+      };
+
+      for (let i = 0; i < toImport.length; i += currentBatchSize) {
+        const batch = toImport.slice(i, i + currentBatchSize);
 
         const batchPromises = batch.map(async (anime) => {
           try {
@@ -415,12 +499,14 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
               : AnimeImporterService.mapAniListToDatabase(anime.originalData);
 
             const imported = anime.source === 'anilist'
-              ? await (AnimeImporterService as any).importAnimeFromAniList(anime.originalData)
-              : await AnimeImporterService.importAnime(mappedData);
+              ? await AnimeImporterService.importAnimeFromAniList(anime.originalData, importOptions)
+              : await AnimeImporterService.importAnime(mappedData, importOptions);
+
             return {
               success: !!imported,
               title: anime.title,
-              isDuplicate: !imported
+              isDuplicate: false,
+              error: undefined
             };
           } catch (error) {
             return {
@@ -444,11 +530,12 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
               isDuplicate: false
             };
 
+          completedCount++;
           setImportProgress(prev => prev ? {
             ...prev,
             current: result.title,
-            completed: prev.completed + 1,
-            percentage: Math.round(((prev.completed + 1) / prev.total) * 100)
+            completed: completedCount,
+            percentage: Math.round((completedCount / selectedAnime.length) * 100)
           } : null);
 
           if (result.success) {
@@ -461,15 +548,18 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
           }
         });
 
-        if (i + currentBatchSize < selectedAnime.length) {
-          await new Promise(resolve => setTimeout(resolve, 300));
+        if (i + currentBatchSize < toImport.length) {
+          await new Promise(resolve => setTimeout(resolve, 50));
         }
       }
 
       setImportResult(results);
       saveImportHistory(results, searchQuery);
       setSelectedAnime([]);
-      setSearchResults([]);
+      // Filter out imported or duplicate anime from current search results
+      setSearchResults(prev => prev.filter(res =>
+        !selectedAnime.some(s => s.title === res.title && s.source === res.source)
+      ));
 
       if (results.imported > 0 && onImportComplete) {
         onImportComplete();
@@ -495,7 +585,7 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
         : AnimeImporterService.mapAniListToDatabase(anime.originalData);
 
       const imported = anime.source === 'anilist'
-        ? await (AnimeImporterService as any).importAnimeFromAniList(anime.originalData)
+        ? await AnimeImporterService.importAnimeFromAniList(anime.originalData)
         : await AnimeImporterService.importAnime(mappedData);
 
       if (imported) {
@@ -552,7 +642,7 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
 
       let importedAnime: any = null;
       if (anime.source === 'anilist') {
-        const ok = await (AnimeImporterService as any).importAnimeFromAniList(anime.originalData, { skipAutoScrape: true });
+        const ok = await AnimeImporterService.importAnimeFromAniList(anime.originalData, { skipAutoScrape: true });
         if (ok) {
           const { data } = await supabase
             .from('anime')
@@ -636,21 +726,60 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
     try {
       const pageSize = source === 'jikan' ? 25 : 50;
       let results: any[] = [];
+      let usedSource = source;
 
       if (source === 'anilist') {
         results = await AnimeImporterService.getTrendingAniListAnime(pageSize, page);
       } else {
-        results = await AnimeImporterService.getTrendingJikanAnime(pageSize, page);
+        try {
+          results = await AnimeImporterService.getTrendingJikanAnime(pageSize, page);
+        } catch (jikanErr) {
+          // Jikan is down (504/429) — silently fall back to AniList
+          console.warn('Jikan trending failed, falling back to AniList:', jikanErr);
+          results = await AnimeImporterService.getTrendingAniListAnime(50, page);
+          usedSource = 'anilist';
+          setMessage('Jikan is temporarily unavailable — showing AniList trending instead.');
+        }
       }
 
-      const mappedResults = mapApiResults(results, source);
+      const hasNext = Boolean((results as any).pageInfo?.hasNextPage ?? (results.length >= pageSize));
+      const mappedResults = mapApiResults(results, usedSource as any);
       const filteredResults = await filterExistingAnimeResults(applyFiltersToResults(mappedResults));
-      setSearchResults(prev => append ? [...prev, ...filteredResults] : filteredResults);
+
+      setSearchResults(prev => {
+        if (!append) return filteredResults;
+        const seen = new Set<string>();
+        prev.forEach(item => {
+          if (item.mal_id) seen.add(`mal-${item.mal_id}`);
+          if (item.title) seen.add(`title-${item.title.toLowerCase().trim()}`);
+        });
+        const uniqueNew = filteredResults.filter(item => {
+          const malKey = item.mal_id ? `mal-${item.mal_id}` : null;
+          const titleKey = item.title ? `title-${item.title.toLowerCase().trim()}` : null;
+          if (malKey && seen.has(malKey)) return false;
+          if (titleKey && seen.has(titleKey)) return false;
+          if (malKey) seen.add(malKey);
+          if (titleKey) seen.add(titleKey);
+          return true;
+        });
+        return [...prev, ...uniqueNew];
+      });
+
       setTrendingPage(page);
-      setCanLoadMoreResults(results.length === pageSize);
+      setCanLoadMoreResults(hasNext);
+
+      if (append) {
+        if (filteredResults.length === 0) {
+          setMessage(`Trending Page ${page}: All ${results.length} items from ${usedSource} are already in your catalog.${hasNext ? ' Click "Load Additional" again to check the next page.' : ' No further items.'}`);
+        } else {
+          setMessage(`Trending Page ${page}: Added ${filteredResults.length} new anime to the list (${results.length - filteredResults.length} already in catalog).`);
+        }
+      } else if (results.length > 0 && filteredResults.length === 0) {
+        setMessage(`All ${results.length} trending items on page 1 are already imported in your catalog.`);
+      }
     } catch (error) {
       console.error('Trending import error:', error);
-      alert(`Failed to fetch trending anime: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      setMessage(`Failed to fetch trending anime: ${error instanceof Error ? error.message : 'Unknown error'}`);
     } finally {
       setIsSearching(false);
     }
@@ -681,21 +810,60 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
     try {
       const pageSize = source === 'jikan' ? 25 : 50;
       let results: any[] = [];
+      let usedSource = source;
 
       if (source === 'anilist') {
         results = await (AnimeImporterService as any).getSeasonalAniListAnime(year, season, pageSize, page);
       } else {
-        results = await AnimeImporterService.getSeasonalJikanAnime(year, season, pageSize, page);
+        try {
+          results = await AnimeImporterService.getSeasonalJikanAnime(year, season, pageSize, page);
+        } catch (jikanErr) {
+          // Jikan is down (504/429) — silently fall back to AniList
+          console.warn('Jikan seasonal failed, falling back to AniList:', jikanErr);
+          results = await (AnimeImporterService as any).getSeasonalAniListAnime(year, season, 50, page);
+          usedSource = 'anilist';
+          setMessage('Jikan is temporarily unavailable — showing AniList seasonal instead.');
+        }
       }
 
-      const mappedResults = mapApiResults(results, source);
+      const hasNext = Boolean((results as any).pageInfo?.hasNextPage ?? (results.length >= pageSize));
+      const mappedResults = mapApiResults(results, usedSource as any);
       const filteredResults = await filterExistingAnimeResults(applyFiltersToResults(mappedResults));
-      setSearchResults(prev => append ? [...prev, ...filteredResults] : filteredResults);
+
+      setSearchResults(prev => {
+        if (!append) return filteredResults;
+        const seen = new Set<string>();
+        prev.forEach(item => {
+          if (item.mal_id) seen.add(`mal-${item.mal_id}`);
+          if (item.title) seen.add(`title-${item.title.toLowerCase().trim()}`);
+        });
+        const uniqueNew = filteredResults.filter(item => {
+          const malKey = item.mal_id ? `mal-${item.mal_id}` : null;
+          const titleKey = item.title ? `title-${item.title.toLowerCase().trim()}` : null;
+          if (malKey && seen.has(malKey)) return false;
+          if (titleKey && seen.has(titleKey)) return false;
+          if (malKey) seen.add(malKey);
+          if (titleKey) seen.add(titleKey);
+          return true;
+        });
+        return [...prev, ...uniqueNew];
+      });
+
       setSeasonalPage(page);
-      setCanLoadMoreResults(results.length === pageSize);
+      setCanLoadMoreResults(hasNext);
+
+      if (append) {
+        if (filteredResults.length === 0) {
+          setMessage(`Seasonal Page ${page}: All ${results.length} items from ${usedSource} are already in your catalog.${hasNext ? ' Click "Load Additional" again to check the next page.' : ' No further items.'}`);
+        } else {
+          setMessage(`Seasonal Page ${page}: Added ${filteredResults.length} new anime to the list (${results.length - filteredResults.length} already in catalog).`);
+        }
+      } else if (results.length > 0 && filteredResults.length === 0) {
+        setMessage(`All ${results.length} seasonal items on page 1 are already imported in your catalog.`);
+      }
     } catch (error) {
       console.error('Seasonal import error:', error);
-      alert(`Failed to fetch seasonal anime: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      setMessage(`Failed to fetch seasonal anime: ${error instanceof Error ? error.message : 'Unknown error'}`);
     } finally {
       setIsSearching(false);
     }
@@ -705,7 +873,9 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
     if (isSearching || !canLoadMoreResults || !resultMode) return;
 
     if (resultMode === 'search') {
-      await handleSearch(searchQuery, searchPage + 1, true);
+      const q = lastSearchQuery.trim() || searchQuery.trim();
+      if (!q) return;
+      await handleSearch(q, searchPage + 1, true);
     } else if (resultMode === 'trending') {
       await handleTrendingImport(trendingPage + 1, true);
     } else if (resultMode === 'seasonal') {
@@ -797,6 +967,34 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
 
         {/* Tab Content Body */}
         <div className="p-6 md:p-8">
+          {/* Active Global Notification / Status banner */}
+          <AnimatePresence>
+            {message && activeTab !== 'debug' && !scrapingAnimeId && (
+              <motion.div
+                initial={{ opacity: 0, y: -10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                className={`mb-6 flex items-start gap-3 p-4 rounded-xl text-sm font-medium border shadow-sm ${
+                  message.includes('❌') || message.includes('Error') || message.includes('error') || message.includes('failed')
+                    ? 'bg-red-50 border-red-200 text-red-700'
+                    : message.includes('⏳') || message.includes('🔍') || message.includes('Page')
+                      ? 'bg-blue-50 border-blue-200 text-blue-700'
+                      : message.includes('already') || message.includes('duplicate')
+                        ? 'bg-amber-50 border-amber-200 text-amber-700'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                }`}
+              >
+                <div className="flex-1 whitespace-pre-wrap leading-relaxed">{message}</div>
+                <button
+                  onClick={() => setMessage(null)}
+                  className="shrink-0 opacity-60 hover:opacity-100 transition-opacity p-0.5 rounded-lg hover:bg-slate-200/50 cursor-pointer"
+                >
+                  <i className="ri-close-line text-lg"></i>
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           <AnimatePresence mode="wait">
             {activeTab === 'search' && (
               <motion.div
@@ -2212,23 +2410,54 @@ export const EnhancedAnimeImporter: React.FC<EnhancedAnimeImporterProps> = ({ on
                   <button
                     onClick={handleLoadMoreResults}
                     disabled={isSearching}
-                    className="px-8 py-3 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-xl text-sm font-bold shadow-lg hover:shadow-xl transition-all cursor-pointer flex items-center gap-1.5 select-none"
+                    className="px-8 py-3 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-xl text-sm font-bold shadow-lg hover:shadow-xl transition-all cursor-pointer flex items-center gap-2 select-none"
                   >
                     {isSearching ? (
                       <>
                         <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                        <span>Loading Data Feed</span>
+                        <span>Loading Page {(resultMode === 'search' ? searchPage : resultMode === 'trending' ? trendingPage : seasonalPage) + 1}...</span>
                       </>
                     ) : (
                       <>
-                        <i className="ri-more-line"></i>
-                        <span>Load Additional Catalog Items</span>
+                        <i className="ri-arrow-down-line text-base"></i>
+                        <span>Load Additional Catalog Items (Page {(resultMode === 'search' ? searchPage : resultMode === 'trending' ? trendingPage : seasonalPage) + 1})</span>
                       </>
                     )}
                   </button>
                 </div>
               )}
             </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Empty State when page returned items but all were already in catalog */}
+      <AnimatePresence>
+        {searchResults.length === 0 && !isSearching && resultMode && (
+          <motion.div
+            initial={{ opacity: 0, y: 15 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="bg-white/80 backdrop-blur-md rounded-2xl p-8 border border-slate-150 shadow-md text-center max-w-lg mx-auto space-y-4"
+          >
+            <div className="w-12 h-12 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center mx-auto text-2xl">
+              <i className="ri-checkbox-circle-line"></i>
+            </div>
+            <div>
+              <h4 className="font-extrabold text-slate-800 text-base">All Items Already in Catalog</h4>
+              <p className="text-slate-500 text-xs mt-1">
+                The titles returned on this page have already been imported into your database.
+              </p>
+            </div>
+            {canLoadMoreResults && (
+              <button
+                onClick={handleLoadMoreResults}
+                disabled={isSearching}
+                className="px-6 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-md hover:shadow-lg transition-all cursor-pointer inline-flex items-center gap-2"
+              >
+                <i className="ri-arrow-right-line"></i>
+                <span>Load Next Page (Page {(resultMode === 'search' ? searchPage : resultMode === 'trending' ? trendingPage : seasonalPage) + 1})</span>
+              </button>
+            )}
           </motion.div>
         )}
       </AnimatePresence>

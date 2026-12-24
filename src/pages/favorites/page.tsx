@@ -40,7 +40,7 @@ export default function FavoritesPage() {
   const mapAnimeToCard = (anime: any) => ({
     _id: anime.id,
     title: anime.title,
-    cover: anime.poster_url || "https://readdy.ai/api/search-image?query=Anime%20poster%20default&width=300&height=400&seq=favorites-poster&orientation=portrait",
+    cover: anime.poster_url || '/assets/images/default-anime-poster.jpg',
     banner: anime.banner_url,
     rating: anime.rating || 0,
     year: anime.year || new Date().getFullYear(),
@@ -75,12 +75,12 @@ export default function FavoritesPage() {
             <div className="bg-white/95 backdrop-blur-sm rounded-2xl shadow-xl border border-white/50 p-8">
               <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
                 <div>
-                  <h1 className="text-3xl md:text-4xl font-bold text-teal-800 mb-4 flex items-center">
+                  <h1 className="text-3xl md:text-4xl font-bold text-teal-800 flex items-center">
                     <i className="ri-heart-fill mr-3 text-red-500"></i>
                     My Favorites
                   </h1>
-                  <p className="text-teal-600 text-lg">
-                    {favorites.length} anime{favorites.length !== 1 ? 's' : ''} in your favorites collection
+                  <p className="text-teal-600 text-sm mt-1">
+                    {favorites.length} title{favorites.length !== 1 ? 's' : ''} in collection
                   </p>
                 </div>
                 
@@ -130,10 +130,9 @@ export default function FavoritesPage() {
             >
               <div className="bg-white/95 backdrop-blur-sm rounded-2xl shadow-xl p-16 max-w-lg mx-auto border border-white/50">
                 <i className="ri-heart-line text-7xl text-teal-300 mb-6"></i>
-                <h2 className="text-2xl font-bold text-teal-800 mb-4">No favorites yet</h2>
-                <p className="text-teal-600 mb-8 leading-relaxed text-lg">
-                  Start adding anime to your favorites by clicking the heart icon on any anime card. 
-                  Your favorite shows will appear here for easy access.
+                <h2 className="text-2xl font-bold text-teal-800 mb-3">No favorites yet</h2>
+                <p className="text-teal-600 mb-6 text-sm leading-relaxed">
+                  Click the heart icon on any anime to save it to your favorites.
                 </p>
                 <Button onClick={() => window.history.back()} size="lg">
                   <i className="ri-arrow-left-line mr-2"></i>

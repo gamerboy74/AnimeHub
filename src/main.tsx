@@ -35,14 +35,24 @@ window.fetch = async function (input, init) {
 
   if (isProtectedApi && !isPublicProxy) {
     try {
-      const { supabase } = await import('./lib/database/supabase');
-      const { data: { session } } = await supabase.auth.getSession();
+      const { getStoredAccessToken } = await import('./utils/api/client');
+      let token = getStoredAccessToken();
 
-      if (session?.access_token) {
+      if (!token) {
+        const { supabase } = await import('./lib/database/supabase');
+        const sessionPromise = supabase.auth.getSession();
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('getSession timeout')), 4000)
+        );
+        const { data: { session } } = (await Promise.race([sessionPromise, timeoutPromise])) as any;
+        token = session?.access_token || null;
+      }
+
+      if (token) {
         if (input instanceof Request) {
           const newHeaders = new Headers(input.headers);
           if (!newHeaders.has('Authorization')) {
-            newHeaders.set('Authorization', `Bearer ${session.access_token}`);
+            newHeaders.set('Authorization', `Bearer ${token}`);
           }
           const newRequest = new Request(input, {
             headers: newHeaders
@@ -52,13 +62,13 @@ window.fetch = async function (input, init) {
           init = init || {};
           const headers = new Headers(init.headers);
           if (!headers.has('Authorization')) {
-            headers.set('Authorization', `Bearer ${session.access_token}`);
+            headers.set('Authorization', `Bearer ${token}`);
           }
           init.headers = headers;
         }
       }
     } catch (err) {
-      console.error('Failed to inject Auth token in fetch:', err);
+      console.warn('Failed to inject Auth token in fetch:', err);
     }
   }
 

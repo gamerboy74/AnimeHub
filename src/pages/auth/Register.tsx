@@ -11,7 +11,7 @@ export default function Register() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const { register } = useAuth();
+  const { signUp } = useAuth();
   const navigate = useNavigate();
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -22,10 +22,10 @@ export default function Register() {
     }
     setLoading(true);
     try {
-      await register(username, email, password);
+      await signUp(email, password, username);
       navigate('/');
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Registration failed');
+      setError(err?.message || err.response?.data?.message || 'Registration failed');
     } finally {
       setLoading(false);
     }

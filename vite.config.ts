@@ -11,8 +11,8 @@ const isProd = process.env.NODE_ENV === 'production'
 // https://vite.dev/config/
 export default defineConfig({
   define: {
-   __BASE_PATH__: JSON.stringify(base),
-   __IS_PREVIEW__: JSON.stringify(isPreview)
+    __BASE_PATH__: JSON.stringify(base),
+    __IS_PREVIEW__: JSON.stringify(isPreview)
   },
   plugins: [
     react(),
@@ -69,10 +69,10 @@ export default defineConfig({
       dts: true,
     }),
     // Bundle analyzer in analyze mode
-    ...(isAnalyze ? [visualizer({ 
-      open: true, 
-      filename: 'out/stats.html', 
-      gzipSize: true, 
+    ...(isAnalyze ? [visualizer({
+      open: true,
+      filename: 'out/stats.html',
+      gzipSize: true,
       brotliSize: true,
       template: 'treemap' // or 'sunburst', 'network', 'treemap'
     })] : [])
@@ -125,7 +125,7 @@ export default defineConfig({
             // Other node_modules go to vendor chunk
             return 'vendor';
           }
-          
+
           // Player components (lazy loaded)
           if (id.includes('/player/')) {
             return 'player';
@@ -167,10 +167,10 @@ export default defineConfig({
       resolveDependencies(_filename, deps) {
         // Filter out admin, player and other non-critical dynamic chunks from preload links in HTML
         return deps.filter(dep => {
-          const isNonCritical = dep.includes('admin') || 
-                                dep.includes('player') || 
-                                dep.includes('charts') || 
-                                dep.includes('virtualization');
+          const isNonCritical = dep.includes('admin') ||
+            dep.includes('player') ||
+            dep.includes('charts') ||
+            dep.includes('virtualization');
           return !isNonCritical;
         });
       }
@@ -198,7 +198,18 @@ export default defineConfig({
       '/api': {
         target: 'http://localhost:3001',
         changeOrigin: true,
-        secure: false
+        secure: false,
+        timeout: 300000,
+        proxyTimeout: 300000,
+        configure: (proxy) => {
+          proxy.on('error', (err, _req, res) => {
+            console.warn('[Vite Proxy Warning]', err.message);
+            if (res && 'writeHead' in res && !(res as any).headersSent) {
+              (res as any).writeHead(503, { 'Content-Type': 'application/json' });
+              (res as any).end(JSON.stringify({ success: false, error: 'Proxy connection to backend service timed out or unavailable.' }));
+            }
+          });
+        }
       }
     }
   },

@@ -1,8 +1,11 @@
-import { useMemo} from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMemo } from 'react'
+import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { AnimeService } from '../services/anime'
 import { queryKeys } from './queryKeys'
 
+const EMPTY_ANIME_ARRAY: any[] = []
+const EMPTY_GENRES_ARRAY: string[] = []
+const EMPTY_SEASONS_ARRAY: any[] = []
 
 interface UseAnimeOptions {
   page?: number
@@ -31,15 +34,16 @@ export function useAnime(options: UseAnimeOptions = {}) {
       status: params.status,
       search: params.search,
     }),
+    placeholderData: keepPreviousData,
     staleTime: 2 * 60 * 1000,
     gcTime: 5 * 60 * 1000,
     retry: 2,
-    refetchOnMount: true, // Always refetch on mount to ensure fresh data
+    refetchOnMount: true,
     refetchOnWindowFocus: false,
   })
 
   return {
-    anime: query.data?.data ?? [],
+    anime: query.data?.data ?? EMPTY_ANIME_ARRAY,
     totalPages: query.data?.totalPages ?? 0,
     total: query.data?.total ?? 0,
     loading: query.isLoading,
@@ -51,48 +55,48 @@ export function useFeaturedAnime(limit: number = 5) {
   const query = useQuery({
     queryKey: queryKeys.anime.featured(limit),
     queryFn: () => AnimeService.getFeaturedAnime(limit),
-    staleTime: 10 * 60 * 1000, // 10 minutes (increased)
-    gcTime: 30 * 60 * 1000, // 30 minutes (increased)
+    staleTime: 10 * 60 * 1000,
+    gcTime: 30 * 60 * 1000,
     retry: 1,
     refetchOnWindowFocus: false,
   })
-  return { anime: query.data ?? [], loading: query.isLoading, error: query.error ? (query.error as Error).message : null }
+  return { anime: query.data ?? EMPTY_ANIME_ARRAY, loading: query.isLoading, error: query.error ? (query.error as Error).message : null }
 }
 
 export function useTrendingAnime(limit: number = 10) {
   const query = useQuery({
     queryKey: queryKeys.anime.trending(limit),
     queryFn: () => AnimeService.getTrendingAnime(limit),
-    staleTime: 5 * 60 * 1000, // 5 minutes (increased from 2)
-    gcTime: 20 * 60 * 1000, // 20 minutes
+    staleTime: 5 * 60 * 1000,
+    gcTime: 20 * 60 * 1000,
     retry: 1,
     refetchOnWindowFocus: false,
   })
-  return { anime: query.data ?? [], loading: query.isLoading, error: query.error ? (query.error as Error).message : null }
+  return { anime: query.data ?? EMPTY_ANIME_ARRAY, loading: query.isLoading, error: query.error ? (query.error as Error).message : null }
 }
 
 export function usePopularAnime(limit: number = 12) {
   const query = useQuery({
     queryKey: queryKeys.anime.popular(limit),
     queryFn: () => AnimeService.getPopularAnime(limit),
-    staleTime: 5 * 60 * 1000, // 5 minutes (increased from 2)
-    gcTime: 20 * 60 * 1000, // 20 minutes
+    staleTime: 5 * 60 * 1000,
+    gcTime: 20 * 60 * 1000,
     retry: 1,
     refetchOnWindowFocus: false,
   })
-  return { anime: query.data ?? [], loading: query.isLoading, error: query.error ? (query.error as Error).message : null }
+  return { anime: query.data ?? EMPTY_ANIME_ARRAY, loading: query.isLoading, error: query.error ? (query.error as Error).message : null }
 }
 
 export function useRecentAnime(limit: number = 6) {
   const query = useQuery({
     queryKey: queryKeys.anime.recent(limit),
     queryFn: () => AnimeService.getRecentAnime(limit),
-    staleTime: 2 * 60 * 1000, // 2 minutes (recently added changes often)
-    gcTime: 10 * 60 * 1000, // 10 minutes
+    staleTime: 2 * 60 * 1000,
+    gcTime: 10 * 60 * 1000,
     retry: 1,
     refetchOnWindowFocus: false,
   })
-  return { anime: query.data ?? [], loading: query.isLoading, error: query.error ? (query.error as Error).message : null }
+  return { anime: query.data ?? EMPTY_ANIME_ARRAY, loading: query.isLoading, error: query.error ? (query.error as Error).message : null }
 }
 
 export function useAnimeById(id: string, userId?: string) {
@@ -120,7 +124,7 @@ export function useSearchAnime(query: string, filters?: {
     staleTime: 3 * 60 * 1000,
     retry: 0,
   })
-  return { anime: q.data ?? [], loading: q.isLoading, error: q.error ? (q.error as Error).message : null }
+  return { anime: q.data ?? EMPTY_ANIME_ARRAY, loading: q.isLoading, error: q.error ? (q.error as Error).message : null }
 }
 
 export function useGenres() {
@@ -131,7 +135,7 @@ export function useGenres() {
     gcTime: 2 * 60 * 60 * 1000,
     retry: 1,
   })
-  return { genres: q.data ?? [], loading: q.isLoading, error: q.error ? (q.error as Error).message : null }
+  return { genres: q.data ?? EMPTY_GENRES_ARRAY, loading: q.isLoading, error: q.error ? (q.error as Error).message : null }
 }
 
 export function useSimilarAnime(animeId: string, genres: string[], limit: number = 6) {
@@ -143,7 +147,7 @@ export function useSimilarAnime(animeId: string, genres: string[], limit: number
     staleTime: 5 * 60 * 1000,
     retry: 1,
   })
-  return { anime: q.data ?? [], loading: q.isLoading, error: q.error ? (q.error as Error).message : null }
+  return { anime: q.data ?? EMPTY_ANIME_ARRAY, loading: q.isLoading, error: q.error ? (q.error as Error).message : null }
 }
 
 export function useContinueWatching(userId: string | null) {
@@ -154,9 +158,9 @@ export function useContinueWatching(userId: string | null) {
     staleTime: 0,
     gcTime: 5 * 60 * 1000,
     retry: 1,
-    refetchOnWindowFocus: true, // refresh when user returns to tab
+    refetchOnWindowFocus: true,
   })
-  return { anime: q.data ?? [], loading: q.isLoading, error: q.error ? (q.error as Error).message : null }
+  return { anime: q.data ?? EMPTY_ANIME_ARRAY, loading: q.isLoading, error: q.error ? (q.error as Error).message : null }
 }
 
 /**
@@ -168,22 +172,15 @@ export function useRelatedSeasons(animeId: string, title: string, titleEnglish?:
     queryFn: async () => {
       const { extractSeasonInfo, buildSeasonList } = await import('../utils/anime/seasons')
 
-      // Get candidates from the service (handles progressive prefix search)
       const candidates = await AnimeService.getRelatedSeasons(animeId, title, titleEnglish)
 
-      // Find the best base title by checking which candidate base titles
-      // produce the most groupable results
       const infoEng = titleEnglish ? extractSeasonInfo(titleEnglish) : null
       const infoRaw = extractSeasonInfo(title)
       let baseTitle = infoEng?.baseTitle || infoRaw.baseTitle
 
-      // Try building with the extracted base first
       let result = buildSeasonList(candidates, baseTitle)
 
-      // If we only got 1 result and there are more candidates, try to find
-      // a shorter franchise root that groups more entries
       if (result.length <= 1 && candidates.length >= 2) {
-        // Try each candidate's extracted base title
         for (const c of candidates) {
           const cInfoEng = c.title_english ? extractSeasonInfo(c.title_english) : null
           const cInfoRaw = extractSeasonInfo(c.title)
@@ -206,7 +203,7 @@ export function useRelatedSeasons(animeId: string, title: string, titleEnglish?:
     retry: 1,
   })
   return {
-    seasons: q.data ?? [],
+    seasons: q.data ?? EMPTY_SEASONS_ARRAY,
     loading: q.isLoading,
     error: q.error ? (q.error as Error).message : null,
   }

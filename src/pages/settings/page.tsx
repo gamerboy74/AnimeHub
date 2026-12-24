@@ -309,8 +309,7 @@ export default function SettingsPage() {
           animate={{ opacity: 1, y: 0 }}
           className="mb-8"
         >
-          <h1 className="text-3xl font-bold text-teal-800 mb-2">Settings</h1>
-          <p className="text-teal-600">Customize your AnimeHub experience</p>
+          <h1 className="text-3xl font-bold text-teal-800">Settings</h1>
         </motion.div>
 
         {/* Settings Sections */}

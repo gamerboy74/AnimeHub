@@ -65,7 +65,7 @@ export default function TrailerSection({ trailerUrl, title }: TrailerSectionProp
           <video
             controls
             className="w-full h-full"
-            poster="https://readdy.ai/api/search-image?query=Anime%20trailer%20thumbnail&width=1280&height=720&seq=video-trailer&orientation=landscape"
+            poster="/assets/images/default-anime-banner.jpg"
           >
             <source src={trailerUrl} type="video/mp4" />
             <source src={trailerUrl} type="video/webm" />
@@ -137,7 +137,7 @@ export default function TrailerSection({ trailerUrl, title }: TrailerSectionProp
               loading="lazy"
               onError={(e) => {
                 // Fallback to a default thumbnail if YouTube thumbnail fails
-                e.currentTarget.src = 'https://readdy.ai/api/search-image?query=Anime%20trailer%20thumbnail&width=1280&height=720&seq=trailer-fallback&orientation=landscape'
+                e.currentTarget.src = '/assets/images/default-anime-banner.jpg'
               }}
             />
             

@@ -69,6 +69,7 @@ interface JikanAnime {
 
 interface AniListAnime {
   id: number
+  idMal?: number | null
   title: {
     romaji?: string
     english?: string
@@ -140,9 +141,61 @@ export class AnimeImporterService {
   private static readonly JIKAN_BASE_URL = 'https://api.jikan.moe/v4'
   private static readonly ANILIST_BASE_URL = 'https://graphql.anilist.co'
 
+  /**
+   * Fetch from Jikan API with a per-attempt timeout + automatic retry/backoff.
+   * - timeoutMs: each individual attempt is aborted if it takes longer than this.
+   *   Default 5 s — prevents a slow 504 from hanging the spinner for 30+ s.
+   * - maxRetries: how many attempts before giving up.
+   *   Pass 1 for UI-critical paths (trending/seasonal) so fallback is instant.
+   *   Pass 3 for import paths where data completeness matters more than speed.
+   */
+  private static async jikanFetch(url: string, maxRetries = 3, timeoutMs = 5000): Promise<Response> {
+    let lastError: Error | null = null
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), timeoutMs)
+      try {
+        const response = await fetch(url, { signal: controller.signal })
+        clearTimeout(timer)
+        // Success or client errors that won't benefit from retry (400, 404)
+        if (response.ok || response.status === 400 || response.status === 404) return response
+        // Rate limited — respect Retry-After header or use exponential backoff
+        if (response.status === 429) {
+          const retryAfterHeader = response.headers.get('Retry-After')
+          const waitMs = retryAfterHeader ? parseInt(retryAfterHeader) * 1000 : Math.pow(2, attempt) * 1000
+          console.warn(`⚠️ Jikan 429 rate limit (attempt ${attempt}/${maxRetries}). Waiting ${waitMs / 1000}s…`)
+          if (attempt < maxRetries) { await new Promise(r => setTimeout(r, waitMs)); continue }
+          lastError = new Error('Jikan API is rate limited. Please wait a moment and try again.')
+          break
+        }
+        // Server errors — retry with backoff
+        if (response.status >= 500) {
+          const waitMs = Math.pow(2, attempt) * 500
+          console.warn(`⚠️ Jikan ${response.status} server error (attempt ${attempt}/${maxRetries}). Retrying in ${waitMs / 1000}s…`)
+          if (attempt < maxRetries) { await new Promise(r => setTimeout(r, waitMs)); continue }
+          lastError = new Error(`Jikan API server error: ${response.status}. Try again later.`)
+          break
+        }
+        lastError = new Error(`Jikan API error: ${response.status}`)
+        break
+      } catch (err: any) {
+        clearTimeout(timer)
+        // AbortError = our 5s timeout fired
+        if (err?.name === 'AbortError') {
+          console.warn(`⚠️ Jikan request timed out after ${timeoutMs / 1000}s (attempt ${attempt}/${maxRetries}): ${url}`)
+          lastError = new Error(`Jikan API timed out after ${timeoutMs / 1000}s`)
+        } else {
+          lastError = err instanceof Error ? err : new Error(String(err))
+        }
+        if (attempt < maxRetries) await new Promise(r => setTimeout(r, Math.pow(2, attempt) * 500))
+      }
+    }
+    throw lastError || new Error('Jikan API request failed')
+  }
+
   static async getJikanAnimeByMalId(malId: number): Promise<JikanAnime | null> {
     try {
-      const response = await fetch(`${this.JIKAN_BASE_URL}/anime/${malId}/full`)
+      const response = await this.jikanFetch(`${this.JIKAN_BASE_URL}/anime/${malId}/full`)
 
       if (!response.ok) {
         throw new Error(`Jikan API error: ${response.status}`)
@@ -156,12 +209,17 @@ export class AnimeImporterService {
     }
   }
   
-  // Search anime from Jikan API
+  // Search anime from Jikan API with automatic AniList fallback if Jikan times out or fails (e.g. 504 Gateway Timeout)
   static async searchJikanAnime(query: string, limit: number = 20, page: number = 1): Promise<JikanAnime[]> {
     try {
       // Jikan API has a maximum limit of 25 for search requests
       const safeLimit = Math.min(limit, 25)
-      const response = await fetch(`${this.JIKAN_BASE_URL}/anime?q=${encodeURIComponent(query)}&limit=${safeLimit}&page=${page}`)
+      // Fast single attempt with 3500ms timeout to avoid hanging if Jikan is experiencing 504 Gateway Timeout
+      const response = await this.jikanFetch(
+        `${this.JIKAN_BASE_URL}/anime?q=${encodeURIComponent(query)}&limit=${safeLimit}&page=${page}`,
+        1,
+        3500
+      )
       
       if (!response.ok) {
         if (response.status === 400) {
@@ -171,19 +229,36 @@ export class AnimeImporterService {
       }
       
       const data = await response.json()
-      return data.data || []
+      const items = data.data || []
+      ;(items as any).pageInfo = { hasNextPage: Boolean(data.pagination?.has_next_page) }
+      return items
     } catch (error) {
-      console.error('Error searching Jikan anime:', error)
-      throw new Error(`Failed to search anime: ${error instanceof Error ? error.message : 'Unknown error'}`)
+      console.warn('⚠️ Jikan search failed or timed out. Falling back to AniList search:', error)
+      try {
+        const aniListItems = await this.searchAniListAnime(query, limit, page)
+        const mappedItems: JikanAnime[] = aniListItems.map(item => this.mapAniListToJikan(item))
+        ;(mappedItems as any).pageInfo = (aniListItems as any).pageInfo || { hasNextPage: false }
+        return mappedItems
+      } catch (fallbackError) {
+        console.error('Error in AniList fallback search:', fallbackError)
+        throw new Error(`Failed to search anime: ${error instanceof Error ? error.message : 'Unknown error'}`)
+      }
     }
   }
 
-  // Search anime from AniList API
+  // Search anime from AniList API (optimized: excludes heavy character & relation sub-trees for instant response)
   static async searchAniListAnime(query: string, limit: number = 20, page: number = 1): Promise<AniListAnime[]> {
     try {
       const graphqlQuery = `
         query ($search: String, $perPage: Int, $page: Int) {
           Page(page: $page, perPage: $perPage) {
+            pageInfo {
+              currentPage
+              hasNextPage
+              total
+              perPage
+              lastPage
+            }
             media(search: $search, type: ANIME) {
               id
               idMal
@@ -223,11 +298,6 @@ export class AnimeImporterService {
                 color
               }
               bannerImage
-              trailer {
-                id
-                site
-                thumbnail
-              }
               genres
               synonyms
               averageScore
@@ -240,74 +310,6 @@ export class AnimeImporterService {
                   id
                   name
                 }
-              }
-              relations {
-                edges {
-                  id
-                  relationType
-                  node {
-                    id
-                    idMal
-                    title {
-                      romaji
-                      english
-                      native
-                    }
-                    format
-                    status
-                    episodes
-                    startDate {
-                      year
-                    }
-                    coverImage {
-                      large
-                      medium
-                    }
-                  }
-                }
-              }
-              characters(sort: [ROLE, RELEVANCE], perPage: 20) {
-                edges {
-                  id
-                  role
-                  voiceActors(language: JAPANESE) {
-                    id
-                    name {
-                      full
-                      native
-                    }
-                  }
-                  voiceActorRoles {
-                    voiceActor {
-                      id
-                      name {
-                        full
-                        native
-                      }
-                      language
-                    }
-                  }
-                  node {
-                    id
-                    name {
-                      full
-                      native
-                      alternative
-                    }
-                    image {
-                      large
-                      medium
-                    }
-                    description
-                  }
-                }
-              }
-              externalLinks {
-                id
-                url
-                site
-                type
-                language
               }
             }
           }
@@ -334,7 +336,9 @@ export class AnimeImporterService {
       }
 
       const data = await response.json()
-      return data.data?.Page?.media || []
+      const mediaList = data.data?.Page?.media || []
+      ;(mediaList as any).pageInfo = data.data?.Page?.pageInfo || { hasNextPage: mediaList.length >= limit }
+      return mediaList
     } catch (error) {
       console.error('Error searching AniList anime:', error)
       throw new Error(`Failed to search anime: ${error instanceof Error ? error.message : 'Unknown error'}`)
@@ -427,6 +431,49 @@ export class AnimeImporterService {
     }
   }
 
+  // Convert AniList anime to JikanAnime format for compatibility/fallback
+  static mapAniListToJikan(ani: AniListAnime): JikanAnime {
+    const title = ani.title?.english || ani.title?.romaji || ani.title?.native || 'Untitled Anime'
+    const poster = ani.coverImage?.extraLarge || ani.coverImage?.large || ani.coverImage?.medium
+    const year = ani.startDate?.year || ani.seasonYear || undefined
+    const youtubeId = ani.trailer?.site === 'youtube' ? ani.trailer.id : undefined
+
+    return {
+      mal_id: ani.idMal || ani.id,
+      title: title,
+      title_english: ani.title?.english,
+      title_japanese: ani.title?.native,
+      title_synonyms: ani.synonyms || [],
+      images: {
+        jpg: {
+          image_url: poster,
+          small_image_url: ani.coverImage?.medium,
+          large_image_url: ani.coverImage?.extraLarge || ani.coverImage?.large
+        },
+        webp: {
+          image_url: poster,
+          small_image_url: ani.coverImage?.medium,
+          large_image_url: ani.coverImage?.extraLarge || ani.coverImage?.large
+        }
+      },
+      trailer: youtubeId ? {
+        youtube_id: youtubeId,
+        embed_url: `https://www.youtube.com/embed/${youtubeId}`,
+        url: `https://www.youtube.com/watch?v=${youtubeId}`
+      } : undefined,
+      type: ani.format || undefined,
+      episodes: ani.episodes || undefined,
+      status: ani.status || undefined,
+      airing: ani.status === 'RELEASING',
+      duration: ani.duration ? `${ani.duration} min` : undefined,
+      score: ani.averageScore ? ani.averageScore / 10 : undefined,
+      synopsis: ani.description ? this.stripHtmlTags(ani.description) : undefined,
+      year: year,
+      genres: (ani.genres || []).map((name, idx) => ({ mal_id: idx, type: 'genre', name, url: '' })),
+      studios: (ani.studios?.nodes || []).map((s) => ({ mal_id: s.id, type: 'studio', name: s.name, url: '' }))
+    } as JikanAnime
+  }
+
   // Helper to check duplicate anime by MAL ID or case-insensitive titles (title, title_english, title_romaji, title_japanese)
   static async checkDuplicateAnime(animeData: Partial<Anime>): Promise<any | null> {
     try {
@@ -470,15 +517,76 @@ export class AnimeImporterService {
     return null
   }
 
-  // Import anime from external API
-  static async importAnime(animeData: Partial<Anime>, options?: { skipAutoScrape?: boolean }): Promise<Anime | null> {
-    try {
-      // Check for duplicates by title or MAL ID
-      const existingAnime = await this.checkDuplicateAnime(animeData)
+  // Fast bulk duplicate checking for multiple anime candidates in 1-2 SQL queries
+  static async bulkCheckDuplicateAnime(candidates: Array<{ mal_id?: number | null; title?: string | null; title_english?: string | null; title_romaji?: string | null; title_japanese?: string | null }>): Promise<{ existingMalIds: Set<number>; existingTitles: Set<string> }> {
+    const existingMalIds = new Set<number>()
+    const existingTitles = new Set<string>()
 
-      if (existingAnime) {
-        console.log(`Anime "${animeData.title}" already exists, skipping import`)
-        return existingAnime as Anime
+    const malIds = candidates.map(c => c.mal_id).filter((id): id is number => Boolean(id))
+    const titles = Array.from(new Set(
+      candidates.flatMap(c => [c.title, c.title_english, c.title_romaji, c.title_japanese])
+        .filter((t): t is string => Boolean(t && t.trim()))
+    ))
+
+    if (malIds.length === 0 && titles.length === 0) {
+      return { existingMalIds, existingTitles }
+    }
+
+    try {
+      const queries = []
+      if (malIds.length > 0) {
+        queries.push(
+          supabase.from('anime').select('mal_id, title, title_english, title_romaji, title_japanese').in('mal_id', malIds)
+        )
+      }
+      if (titles.length > 0) {
+        queries.push(
+          supabase.from('anime').select('mal_id, title, title_english, title_romaji, title_japanese').in('title', titles)
+        )
+        queries.push(
+          supabase.from('anime').select('mal_id, title, title_english, title_romaji, title_japanese').in('title_english', titles)
+        )
+      }
+
+      const results = await Promise.all(queries)
+      for (const { data } of results) {
+        if (data) {
+          for (const row of data) {
+            if (row.mal_id) existingMalIds.add(row.mal_id)
+            if (row.title) existingTitles.add(row.title.toLowerCase().trim())
+            if (row.title_english) existingTitles.add(row.title_english.toLowerCase().trim())
+            if (row.title_romaji) existingTitles.add(row.title_romaji.toLowerCase().trim())
+            if (row.title_japanese) existingTitles.add(row.title_japanese.toLowerCase().trim())
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Error in bulkCheckDuplicateAnime:', err)
+    }
+
+    return { existingMalIds, existingTitles }
+  }
+
+  // Import anime from external API
+  static async importAnime(
+    animeData: Partial<Anime>, 
+    options?: { 
+      skipAutoScrape?: boolean; 
+      awaitSecondaryData?: boolean;
+      skipDuplicateCheck?: boolean;
+      isNewAnime?: boolean;
+      skipTitleEnrichment?: boolean;
+    }
+  ): Promise<Anime | null> {
+    try {
+      if (!options?.skipDuplicateCheck) {
+        // Check for duplicates by title or MAL ID
+        const existingAnime = await this.checkDuplicateAnime(animeData)
+
+        if (existingAnime) {
+          console.log(`Anime "${animeData.title}" already exists, skipping import`)
+          return existingAnime as Anime
+        }
       }
 
       // Insert new anime (strip internal fields before sending to DB)
@@ -503,7 +611,13 @@ export class AnimeImporterService {
       // Auto-create episode stubs from Jikan if mal_id is available
       if (data && (animeData as any).mal_id) {
         try {
-          const episodeResult = await this.autoCreateEpisodeStubs(data.id, (animeData as any).mal_id, animeData.title || '')
+          const episodeResult = await this.autoCreateEpisodeStubs(
+            data.id,
+            (animeData as any).mal_id,
+            animeData.title || '',
+            data.total_episodes || (animeData as any).total_episodes,
+            { isNewAnime: true, skipTitleEnrichment: options?.skipTitleEnrichment }
+          )
           console.log(`📺 Episode stubs: ${episodeResult.created} created, ${episodeResult.skipped} skipped`)
 
           // If Jikan returned zero episodes, we used to delete the anime here.
@@ -513,25 +627,34 @@ export class AnimeImporterService {
           }
 
           // Auto-scrape stream URLs in the background (unless caller will do it)
-          if (!(options as any)?.skipAutoScrape) {
+          if (!options?.skipAutoScrape) {
             this.triggerBatchScrape(data.id, animeData.title || '', episodeResult.total)
           }
         } catch (epErr) {
           console.warn('⚠️ Auto episode stub creation failed (non-fatal):', epErr)
         }
 
-        // Import characters, relations, and studios from Jikan
-        try {
-          const [charResult, relResult, studioResult] = await Promise.all([
-            this.fetchAndImportJikanCharacters(data.id, (animeData as any).mal_id),
-            this.fetchAndImportJikanRelations(data.id, (animeData as any).mal_id, animeData.title || ''),
-            this.importJikanStudios(data.id, (animeData as any).__jikan_studios || []),
-          ])
-          console.log(`👥 Jikan characters: ${charResult.success} imported, ${charResult.errors} errors`)
-          console.log(`🔗 Jikan relations: ${relResult.success} imported, ${relResult.errors} errors`)
-          console.log(`🏢 Jikan studios: ${studioResult.success} imported, ${studioResult.errors} errors`)
-        } catch (importErr) {
-          console.warn('⚠️ Jikan characters/relations/studios import failed (non-fatal):', importErr)
+        // Import characters, relations, and studios in background (non-blocking for ultra-fast import)
+        const syncSecondaryData = async () => {
+          try {
+            const [charResult, relResult, studioResult] = await Promise.all([
+              this.fetchAndImportJikanCharacters(data.id, (animeData as any).mal_id),
+              this.fetchAndImportJikanRelations(data.id, (animeData as any).mal_id, animeData.title || ''),
+              this.importJikanStudios(data.id, (animeData as any).__jikan_studios || []),
+            ])
+            console.log(`👥 Jikan characters: ${charResult.success} imported, ${charResult.errors} errors`)
+            console.log(`🔗 Jikan relations: ${relResult.success} imported, ${relResult.errors} errors`)
+            console.log(`🏢 Jikan studios: ${studioResult.success} imported, ${studioResult.errors} errors`)
+          } catch (importErr) {
+            console.warn('⚠️ Jikan characters/relations/studios import failed (non-fatal):', importErr)
+          }
+        }
+
+        if (options?.awaitSecondaryData) {
+          await syncSecondaryData()
+        } else {
+          // Fire and forget in background so UI finishes in < 1 second!
+          syncSecondaryData()
         }
       }
 
@@ -550,26 +673,30 @@ export class AnimeImporterService {
     animeId: string,
     malId: number,
     animeTitle: string,
+    knownTotalEpisodes?: number,
+    options?: { isNewAnime?: boolean; skipTitleEnrichment?: boolean }
   ): Promise<{ created: number; skipped: number; total: number }> {
     let created = 0
     let skipped = 0
     let total = 0
 
     // ── Step 1: Figure out how many episodes we need ─────────────
-    let expectedTotal = 0
+    let expectedTotal = knownTotalEpisodes || 0
 
-    // Check DB first
-    const { data: animeRow } = await supabase
-      .from('anime')
-      .select('total_episodes')
-      .eq('id', animeId)
-      .single()
-    expectedTotal = animeRow?.total_episodes || 0
+    // Check DB first only if not provided and not a brand-new insert
+    if (expectedTotal <= 0 && !options?.isNewAnime) {
+      const { data: animeRow } = await supabase
+        .from('anime')
+        .select('total_episodes')
+        .eq('id', animeId)
+        .single()
+      expectedTotal = animeRow?.total_episodes || 0
+    }
 
-    // If DB doesn't know, ask Jikan
+    // If still 0, ask Jikan with a safe timeout
     if (expectedTotal === 0) {
       try {
-        const infoResp = await fetch(`${this.JIKAN_BASE_URL}/anime/${malId}`)
+        const infoResp = await this.jikanFetch(`${this.JIKAN_BASE_URL}/anime/${malId}`, 1, 2500)
         if (infoResp.ok) {
           const infoJson = await infoResp.json()
           expectedTotal = infoJson.data?.episodes || 0
@@ -587,20 +714,18 @@ export class AnimeImporterService {
     }
 
     // ── Step 2: Find missing episode numbers ─────────────────────
-    // Fetch ALL existing episode numbers (handle Supabase 1000-row limit)
     const existingSet = new Set<number>()
-    let from = 0
-    const PAGE_SIZE = 1000
-    while (true) {
-      const { data: batch } = await supabase
+    if (!options?.isNewAnime) {
+      // Only query DB for existing episodes if it's NOT a brand new anime
+      const { data: existingRows } = await supabase
         .from('episodes')
         .select('episode_number')
         .eq('anime_id', animeId)
-        .range(from, from + PAGE_SIZE - 1)
-      if (!batch || batch.length === 0) break
-      batch.forEach(e => existingSet.add(e.episode_number))
-      if (batch.length < PAGE_SIZE) break
-      from += PAGE_SIZE
+        .limit(2000)
+
+      if (existingRows) {
+        existingRows.forEach(e => existingSet.add(e.episode_number))
+      }
     }
 
     const missingNums: number[] = []
@@ -613,11 +738,13 @@ export class AnimeImporterService {
       return { created: 0, skipped: expectedTotal, total: expectedTotal }
     }
 
-    // ── Step 3: Create synthetic stubs for ALL missing episodes ──
+    // ── Step 3: Create synthetic stubs for ALL missing episodes in parallel ──
     console.log(`📺 ${animeTitle}: creating ${missingNums.length} episode stubs (${existingSet.size} already exist, ${expectedTotal} total)`)
 
-    for (let i = 0; i < missingNums.length; i += 100) {
-      const batch = missingNums.slice(i, i + 100).map(n => ({
+    const stubBatches = []
+    const batchSize = 250
+    for (let i = 0; i < missingNums.length; i += batchSize) {
+      const batch = missingNums.slice(i, i + batchSize).map(n => ({
         anime_id: animeId,
         episode_number: n,
         title: `Episode ${n}`,
@@ -630,12 +757,17 @@ export class AnimeImporterService {
         created_at: new Date().toISOString(),
       }))
 
-      const { error: batchErr } = await supabase
-        .from('episodes')
-        .upsert(batch, { onConflict: 'anime_id,episode_number', ignoreDuplicates: true })
-
-      if (batchErr) console.warn(`Stub batch error:`, batchErr.message)
+      stubBatches.push(
+        supabase
+          .from('episodes')
+          .upsert(batch, { onConflict: 'anime_id,episode_number', ignoreDuplicates: true })
+      )
     }
+
+    const batchResults = await Promise.all(stubBatches)
+    batchResults.forEach(({ error: batchErr }) => {
+      if (batchErr) console.warn(`Stub batch error:`, batchErr.message)
+    })
 
     created = missingNums.length
     total = expectedTotal
@@ -643,45 +775,46 @@ export class AnimeImporterService {
     console.log(`✅ ${animeTitle}: created ${created} stubs (episodes ${missingNums[0]}-${missingNums[missingNums.length - 1]})`);
 
     // ── Step 4 (optional): Enrich titles from Jikan (Non-blocking Background Task) ──
-    // Run in background so we don't block the database import thread with Jikan's 1.5s rate-limit delay
-    (async () => {
-      try {
-        await new Promise(r => setTimeout(r, 1500))
-        const resp = await fetch(`${this.JIKAN_BASE_URL}/anime/${malId}/episodes?page=1`)
-        if (resp.ok) {
-          const json = await resp.json()
-          const episodes = json.data || []
-          
-          // Only enrich titles for newly created stubs (missingNums) to prevent overwriting existing scraped episode data
-          const missingSet = new Set(missingNums)
-          const enrichments = episodes
-            .filter((ep: any) => ep.title && ep.title !== `Episode ${ep.mal_id}` && missingSet.has(ep.mal_id))
-            .map((ep: any) => ({
-              anime_id: animeId,
-              episode_number: ep.mal_id,
-              title: ep.title,
-              air_date: ep.aired ? ep.aired.split('T')[0] : null,
-            }))
+    // In bulk mode, skipTitleEnrichment is true to prevent Jikan 429 rate limit spam
+    if (!options?.skipTitleEnrichment) {
+      (async () => {
+        try {
+          await new Promise(r => setTimeout(r, 1500))
+          const resp = await this.jikanFetch(`${this.JIKAN_BASE_URL}/anime/${malId}/episodes?page=1`, 1, 3000)
+          if (resp.ok) {
+            const json = await resp.json()
+            const episodes = json.data || []
+            
+            const missingSet = new Set(missingNums)
+            const enrichments = episodes
+              .filter((ep: any) => ep.title && ep.title !== `Episode ${ep.mal_id}` && missingSet.has(ep.mal_id))
+              .map((ep: any) => ({
+                anime_id: animeId,
+                episode_number: ep.mal_id,
+                title: ep.title,
+                air_date: ep.aired ? ep.aired.split('T')[0] : null,
+              }))
 
-          if (enrichments.length > 0) {
-            const { error: enrichErr } = await supabase
-              .from('episodes')
-              .upsert(enrichments, { 
-                onConflict: 'anime_id,episode_number',
-                ignoreDuplicates: false 
-              })
+            if (enrichments.length > 0) {
+              const { error: enrichErr } = await supabase
+                .from('episodes')
+                .upsert(enrichments, { 
+                  onConflict: 'anime_id,episode_number',
+                  ignoreDuplicates: false 
+                })
 
-            if (enrichErr) {
-              console.warn(`Failed to batch enrich episode titles:`, enrichErr.message)
-            } else {
-              console.log(`📺 ${animeTitle}: enriched titles for first ${episodes.length} episodes in a single batch upsert!`)
+              if (enrichErr) {
+                console.warn(`Failed to batch enrich episode titles:`, enrichErr.message)
+              } else {
+                console.log(`📺 ${animeTitle}: enriched titles for first ${episodes.length} episodes in a single batch upsert!`)
+              }
             }
           }
+        } catch (err) {
+          console.warn('⚠️ Optional Jikan enrichment failed (non-fatal):', err)
         }
-      } catch (err) {
-        console.warn('⚠️ Optional Jikan enrichment failed (non-fatal):', err)
-      }
-    })()
+      })()
+    }
 
     return { created, skipped, total }
   }
@@ -761,64 +894,95 @@ export class AnimeImporterService {
         searchResults = await this.searchAniListAnime(searchQuery, limit)
       }
 
-      // Optimize with batch processing
-      const batchSize = 3 // Smaller batches for better performance
-      for (let i = 0; i < searchResults.length; i += batchSize) {
-        const batch = searchResults.slice(i, i + batchSize)
+      // Fast bulk duplicate checking in 1-2 SQL queries
+      const candidates = searchResults.map(anime => {
+        if (source === 'anilist') {
+          const mapped = this.mapAniListToDatabase(anime)
+          return {
+            mal_id: mapped.mal_id,
+            title: mapped.title,
+            title_english: mapped.title_english,
+            title_romaji: mapped.title_romaji,
+            title_japanese: mapped.title_japanese
+          }
+        } else {
+          const mapped = this.mapJikanToDatabase(anime)
+          return {
+            mal_id: mapped.mal_id,
+            title: mapped.title,
+            title_english: mapped.title_english,
+            title_romaji: mapped.title_romaji,
+            title_japanese: mapped.title_japanese
+          }
+        }
+      })
+
+      const { existingMalIds, existingTitles } = await this.bulkCheckDuplicateAnime(candidates)
+
+      const toImport: any[] = []
+      for (const anime of searchResults) {
+        const title = anime.title?.english || anime.title?.romaji || anime.title?.native || anime.title || 'Unknown'
+        const malId = source === 'anilist' ? (anime.idMal || anime.mal_id) : anime.mal_id
+        const tLower = typeof title === 'string' ? title.toLowerCase().trim() : ''
+        const isDuplicate = (malId && existingMalIds.has(malId)) ||
+          (tLower && existingTitles.has(tLower))
+
+        if (isDuplicate) {
+          result.skipped++
+          result.duplicates.push(title)
+        } else {
+          toImport.push(anime)
+        }
+      }
+
+      // Process in parallel batches of 6
+      const batchSize = 6
+      for (let i = 0; i < toImport.length; i += batchSize) {
+        const batch = toImport.slice(i, i + batchSize)
         
-        // Process batch in parallel for better performance
         const batchPromises = batch.map(async (anime) => {
           try {
-            // For AniList, use importAnimeWithRelations to get characters, relations, and studios
+            const title = anime.title?.english || anime.title?.romaji || anime.title?.native || anime.title || 'Unknown'
             if (source === 'anilist') {
-              // Check for duplicates first
-              const title = anime.title?.english || anime.title?.romaji || anime.title?.native || ''
-              const animeData = this.mapAniListToDatabase(anime)
-              const existingAnime = await this.checkDuplicateAnime(animeData)
-
-              if (existingAnime) {
-                return { type: 'duplicate', title: title || 'Unknown' }
-              }
-
-              // Use importAnimeWithRelations to get full data including characters
-              const result = await this.importAnimeWithRelations(anime)
-              if (result.success) {
-                return { type: 'success', title: title }
+              const res = await this.importAnimeWithRelations(anime, {
+                skipDuplicateCheck: true,
+                isNewAnime: true,
+                skipAutoScrape: true,
+                skipTitleEnrichment: true,
+                awaitSecondaryData: false
+              })
+              if (res.success) {
+                return { type: 'success', title }
               } else {
-                return { type: 'error', title: title || 'Unknown', error: 'Import failed' }
+                return { type: 'error', title, error: 'Import failed' }
               }
             } else {
-              // For Jikan, use the old flow
               const mappedData = this.mapJikanToDatabase(anime)
-
-              // Enhance trailer data by checking both sources
-              await this.enhanceTrailerData(mappedData)
-
-              // Quick duplicate check (checks MAL ID and titles)
-              const existingAnime = await this.checkDuplicateAnime(mappedData)
-
-              if (existingAnime) {
-                return { type: 'duplicate', title: mappedData.title || 'Unknown' }
-              }
-
-              // Import the anime
-              const importedAnime = await this.importAnime(mappedData)
-              if (importedAnime) {
-                return { type: 'success', title: mappedData.title }
+              const imported = await this.importAnime(mappedData, {
+                skipDuplicateCheck: true,
+                isNewAnime: true,
+                skipAutoScrape: true,
+                skipTitleEnrichment: true,
+                awaitSecondaryData: false
+              })
+              if (imported) {
+                return { type: 'success', title: mappedData.title || title }
               } else {
-                return { type: 'duplicate', title: mappedData.title || 'Unknown' }
+                return { type: 'duplicate', title: mappedData.title || title }
               }
             }
           } catch (error) {
-            return { type: 'error', title: anime.title?.english || anime.title?.romaji || 'Unknown', error: error instanceof Error ? error.message : 'Unknown error' }
+            return {
+              type: 'error',
+              title: anime.title?.english || anime.title?.romaji || anime.title || 'Unknown',
+              error: error instanceof Error ? error.message : 'Unknown error'
+            }
           }
         })
 
-        // Wait for batch to complete
         const batchResults = await Promise.all(batchPromises)
         
-        // Process results
-        batchResults.forEach(batchResult => {
+        for (const batchResult of batchResults) {
           switch (batchResult.type) {
             case 'success':
               result.imported++
@@ -831,11 +995,10 @@ export class AnimeImporterService {
               result.errors.push(`${batchResult.title}: ${batchResult.error}`)
               break
           }
-        })
+        }
 
-        // Small delay between batches to prevent overwhelming the API
-        if (i + batchSize < searchResults.length) {
-          await new Promise(resolve => setTimeout(resolve, 200))
+        if (i + batchSize < toImport.length) {
+          await new Promise(resolve => setTimeout(resolve, 50))
         }
       }
 
@@ -994,16 +1157,19 @@ export class AnimeImporterService {
   }
 
   // Get trending anime from Jikan
+  // maxRetries=1: if Jikan is slow/down we want instant fallback to AniList, not a 15-second retry loop
   static async getTrendingJikanAnime(limit: number = 10, page: number = 1): Promise<JikanAnime[]> {
     try {
-      const response = await fetch(`${this.JIKAN_BASE_URL}/top/anime?limit=${limit}&page=${page}`)
+      const response = await this.jikanFetch(`${this.JIKAN_BASE_URL}/top/anime?limit=${limit}&page=${page}`, 1)
       
       if (!response.ok) {
         throw new Error(`Jikan API error: ${response.status}`)
       }
       
       const data = await response.json()
-      return data.data || []
+      const items = data.data || []
+      ;(items as any).pageInfo = { hasNextPage: Boolean(data.pagination?.has_next_page) }
+      return items
     } catch (error) {
       console.error('Error fetching trending anime:', error)
       throw new Error(`Failed to fetch trending anime: ${error instanceof Error ? error.message : 'Unknown error'}`)
@@ -1011,28 +1177,38 @@ export class AnimeImporterService {
   }
 
   // Get seasonal anime from Jikan
+  // maxRetries=1: same fast-fallback rationale as getTrendingJikanAnime
   static async getSeasonalJikanAnime(year: number, season: string, limit: number = 20, page: number = 1): Promise<JikanAnime[]> {
     try {
-      const response = await fetch(`${this.JIKAN_BASE_URL}/seasons/${year}/${season}?limit=${limit}&page=${page}`)
+      const response = await this.jikanFetch(`${this.JIKAN_BASE_URL}/seasons/${year}/${season}?limit=${limit}&page=${page}`, 1)
       
       if (!response.ok) {
         throw new Error(`Jikan API error: ${response.status}`)
       }
       
       const data = await response.json()
-      return data.data || []
+      const items = data.data || []
+      ;(items as any).pageInfo = { hasNextPage: Boolean(data.pagination?.has_next_page) }
+      return items
     } catch (error) {
       console.error('Error fetching seasonal anime:', error)
       throw new Error(`Failed to fetch seasonal anime: ${error instanceof Error ? error.message : 'Unknown error'}`)
     }
   }
 
-  // Get trending anime from AniList
+  // Get trending anime from AniList (optimized: fast media query without heavy nested relations/characters)
   static async getTrendingAniListAnime(limit: number = 10, page: number = 1): Promise<AniListAnime[]> {
     try {
       const query = `
         query GetTrendingAnime($perPage: Int, $page: Int) {
           Page(page: $page, perPage: $perPage) {
+            pageInfo {
+              currentPage
+              hasNextPage
+              total
+              perPage
+              lastPage
+            }
             media(sort: TRENDING_DESC, type: ANIME, status_in: [RELEASING, FINISHED]) {
               id
               idMal
@@ -1082,65 +1258,6 @@ export class AnimeImporterService {
                   name
                 }
               }
-              relations {
-                edges {
-                  id
-                  relationType
-                  node {
-                    id
-                    idMal
-                    title {
-                      romaji
-                      english
-                    }
-                    format
-                    status
-                    episodes
-                    startDate {
-                      year
-                    }
-                    coverImage {
-                      large
-                    }
-                  }
-                }
-              }
-              characters(sort: [ROLE, RELEVANCE], perPage: 20) {
-                edges {
-                  id
-                  role
-                  voiceActors(language: JAPANESE) {
-                    id
-                    name {
-                      full
-                      native
-                    }
-                  }
-                  voiceActorRoles {
-                    voiceActor {
-                      id
-                      name {
-                        full
-                        native
-                      }
-                      language
-                    }
-                  }
-                  node {
-                    id
-                    name {
-                      full
-                      native
-                      alternative
-                    }
-                    image {
-                      large
-                      medium
-                    }
-                    description
-                  }
-                }
-              }
             }
           }
         }
@@ -1162,19 +1279,28 @@ export class AnimeImporterService {
       }
 
       const data = await response.json()
-      return data.data?.Page?.media || []
+      const mediaList = data.data?.Page?.media || []
+      ;(mediaList as any).pageInfo = data.data?.Page?.pageInfo || { hasNextPage: mediaList.length >= limit }
+      return mediaList
     } catch (error) {
       console.error('Error fetching trending anime from AniList:', error)
       throw new Error(`Failed to fetch trending anime: ${error instanceof Error ? error.message : 'Unknown error'}`)
     }
   }
 
-  // Get seasonal anime from AniList
+  // Get seasonal anime from AniList (optimized: fast media query without heavy nested relations/characters)
   static async getSeasonalAniListAnime(year: number, season: string, limit: number = 20, page: number = 1): Promise<AniListAnime[]> {
     try {
       const query = `
         query GetSeasonalAnime($year: Int, $season: MediaSeason, $perPage: Int, $page: Int) {
           Page(page: $page, perPage: $perPage) {
+            pageInfo {
+              currentPage
+              hasNextPage
+              total
+              perPage
+              lastPage
+            }
             media(season: $season, seasonYear: $year, type: ANIME, sort: POPULARITY_DESC) {
               id
               idMal
@@ -1224,65 +1350,6 @@ export class AnimeImporterService {
                   name
                 }
               }
-              relations {
-                edges {
-                  id
-                  relationType
-                  node {
-                    id
-                    idMal
-                    title {
-                      romaji
-                      english
-                    }
-                    format
-                    status
-                    episodes
-                    startDate {
-                      year
-                    }
-                    coverImage {
-                      large
-                    }
-                  }
-                }
-              }
-              characters(sort: [ROLE, RELEVANCE], perPage: 20) {
-                edges {
-                  id
-                  role
-                  voiceActors(language: JAPANESE) {
-                    id
-                    name {
-                      full
-                      native
-                    }
-                  }
-                  voiceActorRoles {
-                    voiceActor {
-                      id
-                      name {
-                        full
-                        native
-                      }
-                      language
-                    }
-                  }
-                  node {
-                    id
-                    name {
-                      full
-                      native
-                      alternative
-                    }
-                    image {
-                      large
-                      medium
-                    }
-                    description
-                  }
-                }
-              }
             }
           }
         }
@@ -1309,10 +1376,114 @@ export class AnimeImporterService {
       }
 
       const data = await response.json()
-      return data.data?.Page?.media || []
+      const mediaList = data.data?.Page?.media || []
+      ;(mediaList as any).pageInfo = data.data?.Page?.pageInfo || { hasNextPage: mediaList.length >= limit }
+      return mediaList
     } catch (error) {
       console.error('Error fetching seasonal anime from AniList:', error)
       throw new Error(`Failed to fetch seasonal anime: ${error instanceof Error ? error.message : 'Unknown error'}`)
+    }
+  }
+
+  // Fetch detailed secondary data (characters, voice actors, relations, studios) for a single anime from AniList on-demand
+  static async getAniListAnimeDetails(id: number): Promise<any | null> {
+    try {
+      const query = `
+        query ($id: Int) {
+          Media(id: $id, type: ANIME) {
+            id
+            studios {
+              nodes {
+                id
+                name
+              }
+            }
+            relations {
+              edges {
+                id
+                relationType
+                node {
+                  id
+                  idMal
+                  title {
+                    romaji
+                    english
+                    native
+                  }
+                  format
+                  status
+                  episodes
+                  startDate {
+                    year
+                  }
+                  coverImage {
+                    large
+                    medium
+                  }
+                }
+              }
+            }
+            characters(sort: [ROLE, RELEVANCE], perPage: 20) {
+              edges {
+                id
+                role
+                voiceActors(language: JAPANESE) {
+                  id
+                  name {
+                    full
+                    native
+                  }
+                }
+                voiceActorRoles {
+                  voiceActor {
+                    id
+                    name {
+                      full
+                      native
+                    }
+                    language
+                  }
+                }
+                node {
+                  id
+                  name {
+                    full
+                    native
+                    alternative
+                  }
+                  image {
+                    large
+                    medium
+                  }
+                  description
+                }
+              }
+            }
+          }
+        }
+      `
+
+      const response = await fetch(this.ANILIST_BASE_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          query,
+          variables: { id }
+        })
+      })
+
+      if (!response.ok) {
+        console.warn(`AniList details query failed with status: ${response.status}`)
+        return null
+      }
+
+      const data = await response.json()
+      return data.data?.Media || null
+    } catch (error) {
+      console.warn('Error fetching AniList anime details:', error)
+      return null
     }
   }
 
@@ -1406,7 +1577,7 @@ export class AnimeImporterService {
       // Respect Jikan rate limit
       await new Promise(r => setTimeout(r, 400))
 
-      const resp = await fetch(`${this.JIKAN_BASE_URL}/anime/${malId}/relations`)
+      const resp = await this.jikanFetch(`${this.JIKAN_BASE_URL}/anime/${malId}/relations`)
       if (!resp.ok) {
         console.warn(`Jikan relations API returned ${resp.status} for MAL ${malId}`)
         return { success: 0, errors: 1 }
@@ -1562,7 +1733,7 @@ export class AnimeImporterService {
       // Respect Jikan rate limit
       await new Promise(r => setTimeout(r, 400))
 
-      const resp = await fetch(`${this.JIKAN_BASE_URL}/anime/${malId}/characters`)
+      const resp = await this.jikanFetch(`${this.JIKAN_BASE_URL}/anime/${malId}/characters`)
       if (!resp.ok) {
         console.warn(`Jikan characters API returned ${resp.status} for MAL ${malId}`)
         return { success: 0, errors: 1 }
@@ -2059,15 +2230,27 @@ export class AnimeImporterService {
     }
   }
 
-  static async importAnimeWithRelations(anilistData: any, options?: { skipAutoScrape?: boolean }): Promise<{ success: boolean, animeId?: string, relations?: any, characters?: any, studios?: any }> {
+  static async importAnimeWithRelations(
+    anilistData: any, 
+    options?: { 
+      skipAutoScrape?: boolean; 
+      awaitSecondaryData?: boolean;
+      skipDuplicateCheck?: boolean;
+      isNewAnime?: boolean;
+      skipTitleEnrichment?: boolean;
+    }
+  ): Promise<{ success: boolean, animeId?: string, relations?: any, characters?: any, studios?: any }> {
     try {
       // First import the main anime data
       const animeData = this.mapAniListToDatabase(anilistData)
       
-      // Check for duplicates first
-      const existingAnime = await this.checkDuplicateAnime(animeData)
-
       let animeId: string
+      let existingAnime: any = null
+
+      if (!options?.skipDuplicateCheck) {
+        // Check for duplicates first
+        existingAnime = await this.checkDuplicateAnime(animeData)
+      }
       
       if (existingAnime) {
         console.log(`Anime "${animeData.title}" already exists, importing characters/relations for existing anime`)
@@ -2092,21 +2275,26 @@ export class AnimeImporterService {
         animeId = insertedAnime.id
         console.log(`✅ Imported anime: ${animeData.title}`)
 
-        // Auto-create episode stubs from Jikan if we have a MAL ID
-        const malId = (animeData as any).mal_id || (anilistData as any).idMal
-        if (malId) {
+        // Auto-create episode stubs from Jikan if we have a MAL ID or known episode count
+        const malId = (animeData as any).mal_id || (anilistData as any).idMal || 0
+        const totalEps = insertedAnime.total_episodes || animeData.total_episodes || 0
+        if (malId || totalEps > 0) {
           try {
-            const episodeResult = await this.autoCreateEpisodeStubs(animeId, malId, animeData.title || '')
+            const episodeResult = await this.autoCreateEpisodeStubs(
+              animeId,
+              malId,
+              animeData.title || '',
+              totalEps,
+              { isNewAnime: true, skipTitleEnrichment: options?.skipTitleEnrichment }
+            )
             console.log(`📺 Episode stubs: ${episodeResult.created} created, ${episodeResult.skipped} skipped`)
 
-            // If Jikan returned zero episodes, we used to delete the anime here.
-            // However, we should keep it because it might just not be aired yet or Jikan is missing data.
             if (episodeResult.total === 0) {
               console.log(`⚠️ No episode stubs found for "${animeData.title}" on Jikan, but keeping the anime record.`)
             }
 
             // Auto-scrape stream URLs in the background (unless caller will do it)
-            if (!(options as any)?.skipAutoScrape) {
+            if (!options?.skipAutoScrape) {
               this.triggerBatchScrape(animeId, animeData.title || '', episodeResult.total)
             }
           } catch (epErr) {
@@ -2115,19 +2303,41 @@ export class AnimeImporterService {
         }
       }
 
-      // Import relations, characters, and studios in parallel (even for existing anime)
-      const [relationsResult, charactersResult, studiosResult] = await Promise.all([
-        this.importAnimeRelations(animeId, anilistData),
-        this.importAnimeCharacters(animeId, anilistData),
-        this.importAnimeStudios(animeId, anilistData)
-      ])
+      // Import relations, characters, and studios in background (non-blocking for ultra-fast import)
+      const syncSecondaryData = async () => {
+        try {
+          let fullData = anilistData
+          if ((!fullData.characters?.edges || fullData.characters.edges.length === 0 || !fullData.relations?.edges) && anilistData.id) {
+            const details = await this.getAniListAnimeDetails(anilistData.id)
+            if (details) {
+              fullData = { ...anilistData, ...details }
+            }
+          }
+
+          const [relationsResult, charactersResult, studiosResult] = await Promise.all([
+            this.importAnimeRelations(animeId, fullData),
+            this.importAnimeCharacters(animeId, fullData),
+            this.importAnimeStudios(animeId, fullData)
+          ])
+          console.log(`✅ AniList secondary data synced for ${animeData.title}:`, {
+            relations: relationsResult?.success,
+            characters: charactersResult?.success,
+            studios: studiosResult?.success
+          })
+        } catch (err) {
+          console.warn('⚠️ AniList secondary data sync failed (non-fatal):', err)
+        }
+      }
+
+      if (options?.awaitSecondaryData) {
+        await syncSecondaryData()
+      } else {
+        syncSecondaryData()
+      }
 
       return {
         success: true,
         animeId,
-        relations: relationsResult,
-        characters: charactersResult,
-        studios: studiosResult
       }
     } catch (error) {
       console.error('Error importing anime with relations:', error)
@@ -2136,7 +2346,16 @@ export class AnimeImporterService {
   }
 
   // Import anime from AniList data (enhanced with relations)
-  static async importAnimeFromAniList(anilistData: any, options?: { skipAutoScrape?: boolean }): Promise<boolean> {
+  static async importAnimeFromAniList(
+    anilistData: any, 
+    options?: { 
+      skipAutoScrape?: boolean; 
+      awaitSecondaryData?: boolean;
+      skipDuplicateCheck?: boolean;
+      isNewAnime?: boolean;
+      skipTitleEnrichment?: boolean;
+    }
+  ): Promise<boolean> {
     try {
       console.log('🎬 Starting import for anime:', anilistData.title?.english || anilistData.title?.romaji)
       console.log('📊 AniList data structure:', {

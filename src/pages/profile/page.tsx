@@ -559,7 +559,7 @@ export default function ProfilePage() {
                     <div className="flex items-center gap-6">
                       <Link to={`/anime/${item.anime?.id}`} className="flex-shrink-0">
                         <img
-                          src={item.thumbnail || item.anime?.poster_url || "https://readdy.ai/api/search-image?query=Anime%20thumbnail%2C%20default%20anime%20image&width=200&height=300&seq=watching-thumbnail&orientation=portrait"}
+                          src={item.thumbnail || item.anime?.poster_url || '/assets/images/default-anime-poster.jpg'}
                           srcSet={item.thumbnail || item.anime?.poster_url ? `${(item.thumbnail || item.anime?.poster_url)}?w=96 96w, ${(item.thumbnail || item.anime?.poster_url)}?w=128 128w, ${(item.thumbnail || item.anime?.poster_url)}?w=160 160w` : undefined}
                           sizes="(max-width: 640px) 96px, 128px"
                           alt={item.title}

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { extractSeasonNumber } from '../server/utils/seasonExtractor.js';
 import { getCoreTitle } from '../server/scrapers/reanime.js';
 import { isGenericTitle, isGenericDescription, mergeVideoServers } from '../server/scrapers/manager.js';
+import { AnimeSugeScraperService } from '../server/scrapers/animesuge.js';
 
 describe('Season Extractor Utility', () => {
   it('should correctly default to Season 1 for generic titles', () => {
@@ -120,3 +121,32 @@ describe('Scraper Server Merging & Deduplication', () => {
     ]);
   });
 });
+
+describe('AnimeSuge Search Keyword Generation', () => {
+  it('should generate lowercased, sanitized search keywords and abbreviation variants', () => {
+    const keywords = AnimeSugeScraperService.generateSearchKeywords([
+      'Dr. STONE New World',
+      'Dr. STONE: NEW WORLD'
+    ]);
+
+    // Must be strictly lowercase
+    expect(keywords.every(k => k === k.toLowerCase())).toBe(true);
+
+    // Must contain abbreviation variant without space for AnimeSuge indexing (e.g., dr.stone)
+    expect(keywords).toContain('dr.stone');
+    expect(keywords).toContain('dr. stone new world');
+    expect(keywords).toContain('dr stone new world');
+  });
+
+  it('should strip subtitle demarcation and season indicators to provide base show fallback', () => {
+    const keywords = AnimeSugeScraperService.generateSearchKeywords([
+      'Jujutsu Kaisen Season 2',
+      'Bleach: Thousand-Year Blood War'
+    ]);
+
+    expect(keywords).toContain('jujutsu kaisen');
+    expect(keywords).toContain('bleach');
+    expect(keywords.every(k => !k.includes(':'))).toBe(true);
+  });
+});
+

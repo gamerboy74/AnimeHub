@@ -2,32 +2,8 @@ import { getBrowser } from "../services/queue.js";
 import { supabase } from "../config/supabase.js";
 import { extractSeasonNumber } from "../utils/seasonExtractor.js";
 
-export function decodeHtmlEntities(str) {
-  if (!str) return "";
-  return str
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#039;/g, "'")
-    .replace(/&apos;/g, "'");
-}
-
-export function getCoreTitle(title) {
-  if (!title) return "";
-  const decoded = decodeHtmlEntities(title);
-  return decoded
-    .toLowerCase()
-    .replace(/(?:season\s*\d+|s\d+|\d+(?:nd|rd|th|st)?\s*season|\d+(?:nd|rd|th|st)?\s*sseason)/gi, "")
-    .replace(/\b(?:the\s+|a\s+|an\s+)?(?:movie|film|ova|ona|special|part)\b\s*\d*/gi, "")
-    .replace(/\b(?:i{1,3}|iv|v|vi{1,3}|ix|x)\b\s*$/i, "")
-    .replace(/\b\d+\b\s*$/gi, "")
-    .replace(/\b(?:dub|sub|uncensored|uncut|tv|dual[- ]audio|uncut)\b/g, " ")
-    .replace(/\([^)]*\)/g, " ")
-    .replace(/\[[^\]]*\]/g, " ")
-    .replace(/[^a-z0-9]/g, "")
-    .trim();
-}
+import { getCoreTitle, decodeHtmlEntities } from "./base.js";
+export { getCoreTitle, decodeHtmlEntities };
 
 function verifyEpisodeNumberInUrl(loadedUrl, requestedEpisode) {
   try {
@@ -88,6 +64,69 @@ export class AnimeSugeScraperService {
   }
 
   /**
+   * Generate sanitized, lowercased search keywords for AnimeSuge.
+   * AnimeSuge's /filter endpoint crashes with a 500 internal server error on uppercase
+   * queries, colons/symbols, and fails when subtitles or season names are included.
+   */
+  static generateSearchKeywords(titleVariants) {
+    const keywords = new Set();
+
+    for (const raw of titleVariants) {
+      if (!raw) continue;
+
+      const lower = decodeHtmlEntities(raw).toLowerCase().trim();
+      // Base title before subtitle indicators (": ", " - ", " – ", " — ", " (")
+      const beforeSubtitle = lower.split(/(?::\s+|\s+[-–—]\s+|\s*\()/)[0].trim();
+
+      const stripSeason = (str) => {
+        return str
+          .replace(/(?:season\s*\d+|s\d+|\d+(?:nd|rd|th|st)?\s*season|\d+(?:nd|rd|th|st)?\s*sseason)/gi, "")
+          .replace(/\b(?:part|cour)\s*\d+/gi, "")
+          .replace(/\b(?:the\s+)?(?:final\s+season|movie|film|ova|ona|special)\b/gi, "")
+          .replace(/\b(?:i{1,3}|iv|v|vi{1,3}|ix|x)\b\s*$/i, "")
+          .trim();
+      };
+
+      const candidates = [
+        lower,
+        beforeSubtitle,
+        stripSeason(lower),
+        stripSeason(beforeSubtitle),
+      ];
+
+      for (const c of candidates) {
+        if (!c) continue;
+
+        // Clean punctuation that causes 500 crashes on AnimeSuge's SQL filter
+        let cleaned = c
+          .replace(/[:;!?'"()[\]{}*~^]/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+
+        if (cleaned.length >= 2) {
+          keywords.add(cleaned);
+        }
+
+        // Handle abbreviations like "dr. ", "dr ", "st. ", etc. (AnimeSuge indexes "dr.stone")
+        if (/\b(dr|mr|ms|mrs|st)\.?\s+/i.test(cleaned)) {
+          const dotVariant = cleaned.replace(/\b(dr|mr|ms|mrs|st)\.?\s+/gi, "$1.").trim();
+          if (dotVariant.length >= 2) {
+            keywords.add(dotVariant);
+          }
+        }
+
+        // Clean dots entirely if applicable (e.g. "s.a.c" -> "sac")
+        const noDot = cleaned.replace(/\./g, "").replace(/\s+/g, " ").trim();
+        if (noDot.length >= 2 && noDot !== cleaned) {
+          keywords.add(noDot);
+        }
+      }
+    }
+
+    return Array.from(keywords).filter((k) => k.length >= 2);
+  }
+
+  /**
    * Search AnimeSuge for the given title and return the anime detail page URL.
    * AnimeSuge search results have EMPTY text on <a> poster links —
    * the title lives in the parent .item div's innerText (last non-numeric line).
@@ -128,8 +167,13 @@ export class AnimeSugeScraperService {
     const cleanStr = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
     const sortWords = (s) => s.toLowerCase().replace(/[^a-z0-9\s]/g, "").split(/\s+/).filter(Boolean).sort().join(" ");
 
-    // Build unique search keywords to try, starting with the original title
-    const searchKeywords = [...titleVariants];
+    // Build sanitized, lowercased search keywords with root-title fallbacks
+    const searchKeywords = this.generateSearchKeywords(titleVariants);
+
+    // Determine the primary season number from the FIRST (original) title.
+    // This is used to reject results that clearly belong to a different season,
+    // even when a synonym variant doesn't carry season information.
+    const primarySeason = extractSeasonNumber(title);
 
     let lastError = null;
     let finalMatch = null;
@@ -139,12 +183,21 @@ export class AnimeSugeScraperService {
         const searchUrl = `${this.BASE_URL}/filter?keyword=${encodeURIComponent(keyword)}`;
         console.log(`🔍 AnimeSuge search: ${searchUrl}`);
 
-        await page.goto(searchUrl, { waitUntil: "networkidle", timeout: 40000 });
-        await page.waitForTimeout(2000);
+        await page.goto(searchUrl, { waitUntil: "domcontentloaded", timeout: 40000 });
+        await page.waitForTimeout(1500);
+
+        // Fast skip if AnimeSuge returns 500 internal server error page
+        const isErrorPage = await page.evaluate(() => {
+          return document.title === "Error" || document.body.innerText.includes("500 An Internal Error");
+        });
+        if (isErrorPage) {
+          console.warn(`⚠️ AnimeSuge returned 500 error for "${keyword}" — trying next keyword variant`);
+          continue;
+        }
 
         // Wait for result cards to appear
         try {
-          await page.waitForSelector(".item", { timeout: 6000 });
+          await page.waitForSelector(".item", { timeout: 4000 });
         } catch (_) {
           console.warn("⚠️ No .item cards appeared — results may be empty");
         }
@@ -200,11 +253,25 @@ export class AnimeSugeScraperService {
           const textSorted = sortWords(decodedText);
           const textCore = getCoreTitle(decodedText);
 
-          // Check if link matches ANY of our known title variants
+          // Check if link matches ANY of our known title variants.
+          // IMPORTANT: also guard against season mismatches vs. the PRIMARY title season.
+          // e.g. a S1 synonym should NOT match a S1 result when we're searching for S4.
+          if (primarySeason !== 1 && resultSeason !== primarySeason) {
+            // The result is from a different season than what was requested — skip entirely
+            continue;
+          }
+
           for (const variant of titleVariants) {
             const decodedVariant = decodeHtmlEntities(variant);
             const targetSeason = extractSeasonNumber(decodedVariant);
-            if (targetSeason !== resultSeason) {
+            // Skip variants whose own season info mismatches the result season
+            // BUT only when the variant carries explicit season info (> 1)
+            if (targetSeason > 1 && targetSeason !== resultSeason) {
+              continue;
+            }
+            // Also skip S1 variants when the primary request is for a higher season
+            // (prevents synonyms like "Welcome to COTE" from matching S1 results)
+            if (targetSeason === 1 && primarySeason > 1 && resultSeason !== primarySeason) {
               continue;
             }
 
@@ -395,11 +462,26 @@ export class AnimeSugeScraperService {
 
         const page = await context.newPage();
 
-        // Proactively block popups/ads by overriding window.open
+        // Block the redirect/ad layer: AnimeSuge intercepts button clicks with an external
+        // navigation redirect. Abort those at the network level so the JS continues to
+        // the real AJAX call without the tab navigating away.
+        await page.route("**/*", (route) => {
+          const req = route.request();
+          const url = req.url();
+          if (
+            req.isNavigationRequest() &&
+            req.resourceType() === "document" &&
+            !url.includes("animesuge.cz")
+          ) {
+            console.log(`🚫 Blocked redirect: ${url.slice(0, 80)}`);
+            return route.abort();
+          }
+          return route.continue();
+        });
+
+        // Also suppress window.open popups
         await page.addInitScript(() => {
-          try {
-            window.open = () => null;
-          } catch (e) { }
+          try { window.open = () => null; } catch (e) { }
         });
 
         // Capture all AJAX /ajax/server?get= responses
@@ -500,15 +582,15 @@ export class AnimeSugeScraperService {
               }
             }
 
-            // Click non-active buttons
+            // Click non-active buttons (redirect layer already tripped above)
             console.log(`  👉 Clicking: "${cleanLabel}"`);
             try {
               const [res] = await Promise.all([
                 page.waitForResponse(
                   (r) => r.url().includes("/ajax/server?get="),
-                  { timeout: 3500 }
+                  { timeout: 12000 }
                 ),
-                button.click(),
+                button.click({ force: true, timeout: 5000 }),
               ]);
               const json = await res.json();
               if (json.status === 200 && json.result?.url) {
@@ -578,6 +660,17 @@ export class AnimeSugeScraperService {
         lastError = error;
         console.error(`❌ AnimeSuge attempt ${attempt}/${retries} failed: ${error.message}`);
         if (context) await context.close().catch(() => { });
+
+        // Fast-fail: Do not retry if episode is not available or redirected
+        if (
+          error.message.includes("is likely not available yet") ||
+          error.message.includes("No results found") ||
+          error.message.includes("No video player sources")
+        ) {
+          console.log(`ℹ️ [AnimeSuge] Fast-failing attempt loop — episode is unavailable/unreleased on site.`);
+          break;
+        }
+
         if (attempt < retries) {
           console.log(`⏳ Retrying in 3s...`);
           await new Promise((r) => setTimeout(r, 3000));

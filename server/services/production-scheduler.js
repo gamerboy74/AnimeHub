@@ -4,6 +4,19 @@ import stateManager from './state-manager.js';
 import episodeWorker from './episode-worker.js';
 import axios from 'axios';
 import { isEpisodeReleased } from '../utils/aniListScheduler.js';
+import { scrapeAndSaveEpisode } from '../scrapers/manager.js';
+
+export function formatDuration(ms) {
+  const seconds = Math.floor(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+
+  if (days > 0) return `${days}d ${hours % 24}h ${minutes % 60}m`;
+  if (hours > 0) return `${hours}h ${minutes % 60}m`;
+  if (minutes > 0) return `${minutes}m ${seconds % 60}s`;
+  return `${seconds}s`;
+}
 
 export class ProductionScheduler {
   constructor() {
@@ -76,38 +89,44 @@ export class ProductionScheduler {
   }
 
   /**
+   * Run the episode check workflow
+   */
+  async runEpisodeCheck() {
+    if (this.running.episodes) {
+      console.log('⏳ Episode checker: previous run still active, skipping');
+      return 0;
+    }
+
+    this.running.episodes = true;
+    const startTime = Date.now();
+    let queued = 0;
+
+    try {
+      console.log('🔄 Episode checker: scanning database...');
+      queued = await this.enqueueNewEpisodes();
+      const elapsed = Date.now() - startTime;
+      console.log(
+        `✅ Episode checker done (${Math.round(elapsed / 1000)}s): queued ${queued} episodes`
+      );
+      this.lastRun.episodes = new Date().toISOString();
+    } catch (err) {
+      console.error('❌ Episode checker error:', err.message);
+    } finally {
+      this.running.episodes = false;
+      // Always update nextRunAt after each run so getStatus() is accurate
+      this.nextRunAt.episodes = new Date(Date.now() + this.episodeCheckIntervalMs).toISOString();
+    }
+
+    return queued;
+  }
+
+  /**
    * Start episode check scheduler
    */
   startEpisodeChecker() {
-    const runCheck = async () => {
-      if (this.running.episodes) {
-        console.log('⏳ Episode checker: previous run still active, skipping');
-        return;
-      }
-
-      this.running.episodes = true;
-      const startTime = Date.now();
-
-      try {
-        console.log('🔄 Episode checker: scanning database...');
-        const queued = await this.enqueueNewEpisodes();
-        const elapsed = Date.now() - startTime;
-        console.log(
-          `✅ Episode checker done (${Math.round(elapsed / 1000)}s): queued ${queued} episodes`
-        );
-        this.lastRun.episodes = new Date().toISOString();
-      } catch (err) {
-        console.error('❌ Episode checker error:', err.message);
-      } finally {
-        this.running.episodes = false;
-        // Always update nextRunAt after each run so getStatus() is accurate
-        this.nextRunAt.episodes = new Date(Date.now() + this.episodeCheckIntervalMs).toISOString();
-      }
-    };
-
     // First run after 30s (let server stabilize)
     setTimeout(async () => {
-      await runCheck();
+      await this.runEpisodeCheck();
       // Align to top of the hour
       const now = new Date();
       const intervalHours = this.episodeCheckIntervalMs / 3600000;
@@ -117,7 +136,7 @@ export class ProductionScheduler {
       const msUntilNext = target - now;
       console.log(`⏰ Next episode check in ${Math.round(msUntilNext / 60000)} minutes`);
       this.nextRunAt.episodes = target.toISOString();
-      this.episodeTimer = setInterval(runCheck, this.episodeCheckIntervalMs);
+      this.episodeTimer = setInterval(() => this.runEpisodeCheck(), this.episodeCheckIntervalMs);
     }, 30 * 1000);
 
     console.log(`⏰ Episode checker scheduled every ${this.episodeCheckIntervalMs / 3600000}h`);
@@ -180,129 +199,167 @@ export class ProductionScheduler {
     }
 
     try {
-      // --- FIX: Paginated DB fetch instead of loading all anime at once ---
-      // Fetches anime in batches of dbBatchSize to avoid memory spikes as library grows.
       const minServers = parseInt(process.env.SCHEDULER_MIN_SERVERS || '2', 10);
       const cooldownMs = 24 * 60 * 60 * 1000;
       const nowMs = Date.now();
 
       let queued = 0;
-      let offset = 0;
-      let hasMore = true;
 
-      while (hasMore) {
-        const { data: animeBatch, error } = await supabase
+      // Check rate limit status at start
+      const rateLimitStatus = await stateManager.getRateLimitStatus(this.rateLimit);
+      console.log(`💨 Rate limit status at start: ${rateLimitStatus.used}/${rateLimitStatus.limit} used`);
+      if (rateLimitStatus.used >= this.rateLimit) {
+        console.log(`⚠️  Rate limit is already exhausted (${rateLimitStatus.used}/${this.rateLimit}), stopping batch early`);
+        return queued;
+      }
+
+      // --- PASS 1: Check ongoing anime first ---
+      console.log('🔄 Episode checker: scanning ongoing anime...');
+      let offsetOngoing = 0;
+      let hasMoreOngoing = true;
+
+      while (hasMoreOngoing) {
+        const { data: ongoingBatch, error } = await supabase
           .from('anime')
           .select('id, title, title_english, status, total_episodes, rating')
+          .eq('status', 'ongoing')
           .order('rating', { ascending: false })
-          .range(offset, offset + this.dbBatchSize - 1);
+          .range(offsetOngoing, offsetOngoing + this.dbBatchSize - 1);
 
-        if (error) throw new Error(`Database query failed: ${error?.message}`);
-        if (!animeBatch || animeBatch.length === 0) break;
+        if (error) throw new Error(`Database query failed for ongoing: ${error?.message}`);
+        if (!ongoingBatch || ongoingBatch.length === 0) break;
 
-        hasMore = animeBatch.length === this.dbBatchSize;
-        offset += animeBatch.length;
+        hasMoreOngoing = ongoingBatch.length === this.dbBatchSize;
+        offsetOngoing += ongoingBatch.length;
 
-        // Fetch existing episodes only for this batch of anime IDs
-        const batchIds = animeBatch.map((a) => a.id);
-        const { data: existingEpisodes } = await supabase
-          .from('episodes')
-          .select('anime_id, episode_number, video_url, video_servers, created_at')
-          .in('anime_id', batchIds);
+        const res = await this.processBatch(ongoingBatch, nowMs, queued, minServers, cooldownMs);
+        queued = res.queued;
+        if (res.rateLimitHit) return queued;
+      }
 
-        // Build a map: animeId -> Set of fully-scraped episode numbers
-        const scrapedMap = new Map();
-        for (const ep of existingEpisodes || []) {
-          if (!scrapedMap.has(ep.anime_id)) scrapedMap.set(ep.anime_id, new Set());
-          const serversCount = Array.isArray(ep.video_servers) ? ep.video_servers.length : 0;
-          const lastScrapedMs = ep.created_at ? new Date(ep.created_at).getTime() : 0;
-          const isCooldownActive = (nowMs - lastScrapedMs) < cooldownMs;
-          // Episode is "done" if it has a URL AND (enough servers OR still in cooldown)
-          if (ep.video_url && (serversCount >= minServers || isCooldownActive)) {
-            scrapedMap.get(ep.anime_id).add(ep.episode_number);
-          }
-        }
+      // --- PASS 2: Check completed/other anime next ---
+      console.log('🔄 Episode checker: scanning completed and other anime...');
+      let offsetCompleted = 0;
+      let hasMoreCompleted = true;
 
-        // Filter this batch down to anime that actually need work
-        const needsEpisodes = animeBatch.filter((a) => {
-          const scrapedEps = scrapedMap.get(a.id) || new Set();
-          if (a.status === 'ongoing') return true;
-          if (scrapedEps.size === 0) return true;
-          if (a.total_episodes && scrapedEps.size < a.total_episodes) return true;
-          return false;
-        });
+      while (hasMoreCompleted) {
+        const { data: completedBatch, error } = await supabase
+          .from('anime')
+          .select('id, title, title_english, status, total_episodes, rating')
+          .neq('status', 'ongoing')
+          .order('rating', { ascending: false })
+          .range(offsetCompleted, offsetCompleted + this.dbBatchSize - 1);
 
-        if (offset === animeBatch.length) {
-          // Only log on the first batch
-          console.log(
-            `📋 Found ${needsEpisodes.length} anime needing episodes in first batch (${needsEpisodes.filter((a) => a.status === 'ongoing').length} ongoing)`
-          );
-        }
+        if (error) throw new Error(`Database query failed for completed: ${error?.message}`);
+        if (!completedBatch || completedBatch.length === 0) break;
 
-        // Check rate limit status before processing this batch
-        const rateLimitStatus = await stateManager.getRateLimitStatus(this.rateLimit);
-        if (offset === animeBatch.length) {
-          console.log(`💨 Rate limit: ${rateLimitStatus.used}/${rateLimitStatus.limit} used`);
-        }
-        if (rateLimitStatus.used >= this.rateLimit) {
-          console.log(`⚠️  Rate limit is already exhausted (${rateLimitStatus.used}/${this.rateLimit}), stopping batch early`);
-          return queued;
-        }
+        hasMoreCompleted = completedBatch.length === this.dbBatchSize;
+        offsetCompleted += completedBatch.length;
 
-        for (const anime of needsEpisodes) {
-          const scrapedEps = scrapedMap.get(anime.id) || new Set();
-
-          // --- FIX: Safe max-episode calculation that won't stack-overflow on large Sets ---
-          // Math.max(...Set) uses spread which hits JS call stack limits on very large sets.
-          // Using reduce() is O(n) but safe for any size.
-          const startEp = scrapedEps.size === 0
-            ? 1
-            : [...scrapedEps].reduce((max, n) => (n > max ? n : max), 0) + 1;
-
-          // For ongoing: only check next 1-2 eps; for finished: fill all gaps up to total
-          const endEp = anime.status === 'ongoing'
-            ? (scrapedEps.size > 0 ? startEp : startEp + 1)
-            : (anime.total_episodes || startEp + 10);
-
-          for (let ep = startEp; ep <= endEp; ep++) {
-            // Smart AniList Airing Check
-            if (anime.status === 'ongoing') {
-              const airingStatus = await isEpisodeReleased(anime, ep);
-              if (!airingStatus.released) {
-                console.log(`  ⏳ Enqueue skipped for "${anime.title_english || anime.title}" EP ${ep}: ${airingStatus.reason}`);
-                break;
-              }
-            }
-
-            // --- FIX: Atomic increment-then-check to eliminate the race condition ---
-            // Previously we did: read → check → increment (two round trips, window for races)
-            // Now: increment first, then check — if we went over, decrement and stop.
-            const newCount = await stateManager.incrementRateLimit();
-            if (newCount > this.rateLimit) {
-              // We over-shot the limit — undo that increment and stop
-              await stateManager.decrementRateLimit();
-              console.log(`⚠️  Rate limit hit (${this.rateLimit}/hr), stopping batch`);
-              return queued;
-            }
-
-            // Enqueue with priority based on rating (higher rating = lower Bull priority number = runs first)
-            await episodeQueue.add(
-              { animeId: anime.id, episodeNumber: ep },
-              {
-                priority: Math.round(anime.rating || 0),
-                delay: queued * 1000, // stagger 1s apart
-              }
-            );
-
-            queued++;
-          }
-        }
+        const res = await this.processBatch(completedBatch, nowMs, queued, minServers, cooldownMs);
+        queued = res.queued;
+        if (res.rateLimitHit) return queued;
       }
 
       return queued;
     } finally {
       await stateManager.releaseLock();
     }
+  }
+
+  /**
+   * Helper method to process a batch of anime and enqueue missing episodes
+   */
+  async processBatch(animeBatch, nowMs, queued, minServers, cooldownMs) {
+    // Fetch existing episodes only for this batch of anime IDs
+    const batchIds = animeBatch.map((a) => a.id);
+    const { data: existingEpisodes } = await supabase
+      .from('episodes')
+      .select('anime_id, episode_number, video_url, video_servers, created_at')
+      .in('anime_id', batchIds);
+
+    // Build a map: animeId -> Set of fully-scraped episode numbers
+    const scrapedMap = new Map();
+    for (const ep of existingEpisodes || []) {
+      if (!scrapedMap.has(ep.anime_id)) scrapedMap.set(ep.anime_id, new Set());
+      const serversCount = Array.isArray(ep.video_servers) ? ep.video_servers.length : 0;
+      const lastScrapedMs = ep.created_at ? new Date(ep.created_at).getTime() : 0;
+      const isCooldownActive = (nowMs - lastScrapedMs) < cooldownMs;
+      // Episode is "done" if it has a URL AND (enough servers OR still in cooldown)
+      if (ep.video_url && (serversCount >= minServers || isCooldownActive)) {
+        scrapedMap.get(ep.anime_id).add(ep.episode_number);
+      }
+    }
+
+    // Filter this batch down to anime that actually need work
+    const needsEpisodes = animeBatch.filter((a) => {
+      const scrapedEps = scrapedMap.get(a.id) || new Set();
+      if (a.status === 'ongoing') return true;
+      if (scrapedEps.size === 0) return true;
+      if (a.total_episodes && scrapedEps.size < a.total_episodes) return true;
+      return false;
+    });
+
+    for (const anime of needsEpisodes) {
+      const scrapedEps = scrapedMap.get(anime.id) || new Set();
+
+      let maxScrapedEp = 0;
+      for (const n of scrapedEps) {
+        if (n > maxScrapedEp) maxScrapedEp = n;
+      }
+
+      // Find the first episode that is missing a video or server url
+      let startEp = 1;
+      while (scrapedEps.has(startEp)) {
+        startEp++;
+      }
+
+      const maxEpLimit = anime.status === 'ongoing'
+        ? maxScrapedEp + 5
+        : (anime.total_episodes || maxScrapedEp + 10);
+
+      let highestReleasedEp = null;
+
+      for (let ep = maxEpLimit; ep >= startEp; ep--) {
+        if (scrapedEps.has(ep)) {
+          continue;
+        }
+
+        // Smart AniList Airing Check
+        if (anime.status === 'ongoing') {
+          // If we already verified a higher episode is released, we don't need to check again
+          if (highestReleasedEp === null || ep > highestReleasedEp) {
+            const airingStatus = await isEpisodeReleased(anime, ep);
+            if (!airingStatus.released) {
+              console.log(`  ⏳ Enqueue skipped for "${anime.title_english || anime.title}" EP ${ep}: ${airingStatus.reason}`);
+              continue; // Skip this unreleased episode and check next lower one
+            }
+            highestReleasedEp = ep; // Mark this as the highest released episode
+          }
+        }
+
+        // --- FIX: Atomic increment-then-check to eliminate the race condition ---
+        const newCount = await stateManager.incrementRateLimit();
+        if (newCount > this.rateLimit) {
+          await stateManager.decrementRateLimit();
+          console.log(`⚠️  Rate limit hit (${this.rateLimit}/hr), stopping batch`);
+          return { queued, rateLimitHit: true };
+        }
+
+        // Enqueue with priority based on rating (higher rating = lower Bull priority number = runs first)
+        await episodeQueue.add(
+          { animeId: anime.id, episodeNumber: ep },
+          {
+            priority: Math.round(anime.rating || 0),
+            delay: queued * 1000, // stagger 1s apart
+          }
+        );
+
+        queued++;
+      }
+    }
+
+    return { queued, rateLimitHit: false };
   }
 
   /**
@@ -431,6 +488,55 @@ export class ProductionScheduler {
       queued++;
     }
     console.log(`✅ Immediate enqueuing completed: enqueued ${queued} jobs for "${anime.title}"`);
+  }
+
+  /**
+   * Run background scraping immediately for a newly added anime (non-Redis fallback)
+   */
+  runScrapeForAnimeInBackground(anime) {
+    console.log(`🚀 Immediate background scraping started for newly added anime: "${anime.title_english || anime.title}"`);
+    
+    (async () => {
+      const results = { checked: 0, found: 0, failed: 0, skipped: 0, details: [] };
+      const startEp = 1;
+      const endEp = anime.status === 'ongoing' ? 2 : (anime.total_episodes || 12);
+
+      let ep = startEp;
+      while (ep <= endEp) {
+        // Simple rate check
+        const rateLimitStatus = await stateManager.getRateLimitStatus(this.rateLimit);
+        if (rateLimitStatus.used >= this.rateLimit) {
+          console.warn(`⚠️ Rate limit reached, skipping further immediate scraping for EP ${ep}`);
+          break;
+        }
+
+        // Smart AniList Airing Check
+        if (anime.status === 'ongoing') {
+          const airingStatus = await isEpisodeReleased(anime, ep);
+          if (!airingStatus.released) {
+            console.log(`  ⏳ Scrape skipped for newly added "${anime.title_english || anime.title}" EP ${ep}: ${airingStatus.reason}`);
+            break; 
+          }
+        }
+
+        try {
+          const scrapeRes = await scrapeAndSaveEpisode(anime, ep);
+          if (scrapeRes.success) {
+            await stateManager.incrementRateLimit();
+            results.found++;
+            ep++;
+            await new Promise(r => setTimeout(r, 4000));
+          } else {
+            console.log(`  ℹ️ No stream URLs found for EP ${ep} across all scrapers. Stopping catch-up loop.`);
+            break;
+          }
+        } catch (err) {
+          console.warn(`  ⚠️ Failed "${anime.title}" EP ${ep}: ${err.message}`);
+          break;
+        }
+      }
+      console.log(`✅ Immediate background scraping done for "${anime.title}": resolved ${results.found} episodes.`);
+    })().catch(err => console.error("❌ Failed immediate scraping:", err.message));
   }
 
   /**

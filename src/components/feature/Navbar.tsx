@@ -10,6 +10,7 @@ import { useAdmin } from '../../hooks/admin';
 import BrandMark from '../common/BrandMark';
 
 import { prefetchOnHover } from '../../router/helpers/prefetch';
+import { AvatarService } from '../../services/auth/avatar';
 
 export default function Navbar() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -126,7 +127,7 @@ export default function Navbar() {
                     className="w-8 h-8 rounded-full overflow-hidden hover:ring-2 hover:ring-teal-200 transition-all duration-200 cursor-pointer"
                   >
                     <img
-                      src={user.avatar_url || "https://readdy.ai/api/search-image?query=Anime%20character%20avatar%2C%20friendly%20face%2C%20Studio%20Ghibli%20style%2C%20simple%20background%2C%20portrait%2C%20colorful%20anime%20style&width=150&height=150&seq=navbar-avatar&orientation=squarish"}
+                      src={AvatarService.getAvatarUrl(user.avatar_url, user.id)}
                       alt={user.username}
                       className="w-full h-full object-cover object-top"
                       width={32}
@@ -278,7 +279,7 @@ export default function Navbar() {
                       className="w-8 h-8 rounded-full overflow-hidden hover:ring-2 hover:ring-teal-200 transition-all duration-200 cursor-pointer"
                     >
                       <img
-                        src="https://readdy.ai/api/search-image?query=Anime%20character%20avatar%2C%20friendly%20face%2C%20Studio%20Ghibli%20style%2C%20simple%20background%2C%20portrait%2C%20colorful%20anime%20style&width=150&height=150&seq=navbar-avatar-mobile&orientation=squarish"
+                        src={AvatarService.getAvatarUrl(user?.avatar_url, user?.id)}
                         alt="Profile"
                         className="w-full h-full object-cover object-top"
                         width={32}

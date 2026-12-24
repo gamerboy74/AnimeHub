@@ -125,7 +125,7 @@ class ServiceWorkerManager {
   }
 
   // Performance tracking methods
-  private updatePerformanceMetrics(type: 'cache_hit' | 'network_request' | 'error', responseTime?: number): void {
+  public updatePerformanceMetrics(type: 'cache_hit' | 'network_request' | 'error', responseTime?: number): void {
     const now = Date.now();
     
     switch (type) {
@@ -164,16 +164,7 @@ class ServiceWorkerManager {
     }
   }
 
-  private resetPerformanceMetrics(): void {
-    this.performanceMetrics = {
-      cacheHitRate: 0,
-      networkRequests: 0,
-      cacheRequests: 0,
-      averageResponseTime: 0,
-      errors: 0,
-      lastUpdated: Date.now()
-    };
-  }
+
 
   public getPerformanceMetrics(): PerformanceMetrics {
     return { ...this.performanceMetrics };
@@ -231,6 +222,7 @@ class ServiceWorkerManager {
       await cache.put(`/api/anime/${animeId}`, response);
     } catch (error) {
       console.error('Failed to cache anime data:', error);
+      this.updatePerformanceMetrics('error');
     }
   }
 
@@ -244,10 +236,12 @@ class ServiceWorkerManager {
       const response = await cache.match(`/api/anime/${animeId}`);
       
       if (response) {
+        this.updatePerformanceMetrics('cache_hit');
         return await response.json();
       }
     } catch (error) {
       console.error('Failed to get cached anime data:', error);
+      this.updatePerformanceMetrics('error');
     }
 
     return null;
@@ -283,6 +277,11 @@ class ServiceWorkerManager {
 
   async sendBackgroundSync(tag: string, data?: any): Promise<void> {
     if (!this.registration || !this.config.enableBackgroundSync) {
+      return;
+    }
+
+    if (!('sync' in this.registration) || !this.registration.sync) {
+      console.warn('Background sync is not supported by this browser');
       return;
     }
 
@@ -350,7 +349,8 @@ export function useServiceWorker() {
     cacheAnimeData: serviceWorkerManager.cacheAnimeData.bind(serviceWorkerManager),
     getCachedAnimeData: serviceWorkerManager.getCachedAnimeData.bind(serviceWorkerManager),
     getPerformanceMetrics: serviceWorkerManager.getPerformanceMetrics.bind(serviceWorkerManager),
-    sendPerformanceMetrics: serviceWorkerManager.sendPerformanceMetrics.bind(serviceWorkerManager)
+    sendPerformanceMetrics: serviceWorkerManager.sendPerformanceMetrics.bind(serviceWorkerManager),
+    updatePerformanceMetrics: serviceWorkerManager.updatePerformanceMetrics.bind(serviceWorkerManager)
   };
 }
 

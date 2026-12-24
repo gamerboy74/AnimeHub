@@ -67,17 +67,8 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
   }
 
   const navigateTo = (path: string, options: { replace?: boolean; state?: any } = {}) => {
-    // Allow navigation if we're going to a different path or if not currently navigating
-    const isDifferentPath = path !== navigationState.currentPath
-    const canNavigate = !navigationState.isNavigating || isDifferentPath
-    
-    if (!canNavigate) {
-      console.warn('Navigation already in progress, ignoring request')
-      return
-    }
-
     // If navigating to the same path, just return without doing anything
-    if (!isDifferentPath) {
+    if (path === navigationState.currentPath) {
       return
     }
 
@@ -87,10 +78,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
       isLoading: true
     }))
 
-    // Add a small delay to prevent rapid navigation
-    setTimeout(() => {
-      navigate(path, options)
-    }, 100)
+    navigate(path, options)
   }
 
   const goBack = () => {

@@ -12,6 +12,7 @@
  *  animesuge      →  /api/scrape-animesuge-episode, /api/batch-scrape-animesuge-episodes-stream
  */
 import express from "express";
+import unifiedRouter from "./unified.js";
 import scraperCacheRouter from "./scraper-cache.js";
 import nineAnimeRouter from "./nineanime.js";
 import reAnimeRouter from "./reanime.js";
@@ -21,6 +22,10 @@ import animeSugeRouter from "./animesuge.js";
 
 const router = express.Router();
 
+// Mount high-performance Unified Scraper API routes first
+router.use(unifiedRouter);
+
+// Legacy backward-compatibility routes
 router.use(scraperCacheRouter);
 router.use(nineAnimeRouter);
 router.use(reAnimeRouter);

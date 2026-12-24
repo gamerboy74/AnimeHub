@@ -205,7 +205,7 @@ export default function Home() {
         return {
           id: anime.id,
           title: anime.title,
-          description: anime.description || 'An amazing anime adventure awaits!',
+          description: anime.description || '',
           banner_url: anime.banner_url,
           poster_url: anime.poster_url,
           genres: anime.genres || [],
@@ -465,7 +465,7 @@ export default function Home() {
             <h2 id="quick-stats" className="sr-only">
               Quick Stats
             </h2>
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
               <motion.div
                 whileHover={{ scale: 1.02 }}
                 transition={{ duration: 0.15 }}
@@ -498,17 +498,6 @@ export default function Home() {
                 </div>
                 <div className="text-2xl font-bold text-yellow-600">{averageRating || 'N/A'}</div>
                 <div className="text-teal-600 text-sm">Avg Rating</div>
-              </motion.div>
-              <motion.div
-                whileHover={{ scale: 1.02 }}
-                transition={{ duration: 0.15 }}
-                className="bg-white/80 backdrop-blur-sm rounded-2xl p-6 shadow-lg border border-white/20 text-center"
-              >
-                <div className="w-12 h-12 bg-purple-100 rounded-xl flex items-center justify-center mx-auto mb-2">
-                  <i className="ri-clapperboard-line text-2xl text-purple-500"></i>
-                </div>
-                <div className="text-2xl font-bold text-purple-600">24/7</div>
-                <div className="text-teal-600 text-sm">Streaming</div>
               </motion.div>
             </div>
           </motion.section>

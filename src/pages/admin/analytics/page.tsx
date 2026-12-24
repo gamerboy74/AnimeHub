@@ -73,7 +73,7 @@ export default function AdminAnalytics() {
                 Analytics Dashboard
               </h1>
             </div>
-            <p className="text-slate-600 text-lg">Comprehensive insights into your platform performance</p>
+            <p className="text-slate-500 text-sm">Platform traffic, engagement, and playback metrics</p>
           </div>
           <div className="flex items-center space-x-4">
             <div className="flex items-center space-x-2 text-sm text-slate-500">

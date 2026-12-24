@@ -122,6 +122,61 @@ export const routeMetadata: Record<string, RouteMetadata> = {
       { label: 'Anime Requests', path: '/admin/requests' },
     ],
   },
+  '/admin/reports': {
+    title: 'Content Reports - Admin - AnimeHub',
+    requiresAuth: true,
+    requiresAdmin: true,
+    noIndex: true,
+    breadcrumbs: [
+      { label: 'Home', path: '/' },
+      { label: 'Admin', path: '/admin' },
+      { label: 'Content Reports', path: '/admin/reports' },
+    ],
+  },
+  '/admin/analytics': {
+    title: 'Analytics - Admin - AnimeHub',
+    requiresAuth: true,
+    requiresAdmin: true,
+    noIndex: true,
+    breadcrumbs: [
+      { label: 'Home', path: '/' },
+      { label: 'Admin', path: '/admin' },
+      { label: 'Analytics', path: '/admin/analytics' },
+    ],
+  },
+  '/admin/performance': {
+    title: 'Performance - Admin - AnimeHub',
+    requiresAuth: true,
+    requiresAdmin: true,
+    noIndex: true,
+    breadcrumbs: [
+      { label: 'Home', path: '/' },
+      { label: 'Admin', path: '/admin' },
+      { label: 'Performance', path: '/admin/performance' },
+    ],
+  },
+  '/admin/settings': {
+    title: 'Settings - Admin - AnimeHub',
+    requiresAuth: true,
+    requiresAdmin: true,
+    noIndex: true,
+    breadcrumbs: [
+      { label: 'Home', path: '/' },
+      { label: 'Admin', path: '/admin' },
+      { label: 'Settings', path: '/admin/settings' },
+    ],
+  },
+  '/admin/maintenance': {
+    title: 'Maintenance - Admin - AnimeHub',
+    requiresAuth: true,
+    requiresAdmin: true,
+    noIndex: true,
+    breadcrumbs: [
+      { label: 'Home', path: '/' },
+      { label: 'Admin', path: '/admin' },
+      { label: 'Maintenance', path: '/admin/maintenance' },
+    ],
+  },
 };
 
 /**

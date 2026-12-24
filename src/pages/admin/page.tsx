@@ -88,7 +88,7 @@ export default function AdminDashboard() {
                   Admin Dashboard
                 </h1>
               </div>
-              <p className="text-slate-600 text-lg">Welcome back! Here's what's happening with your platform</p>
+              <p className="text-slate-500 text-sm">Platform overview, activity, and health status</p>
             </div>
             <div className="flex items-center space-x-3">
               <div className="hidden sm:flex items-center space-x-2 text-sm text-slate-500">

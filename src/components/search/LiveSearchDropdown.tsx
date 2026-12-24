@@ -66,7 +66,7 @@ function LiveSearchDropdown({
                     {/* Anime Poster */}
                     <div className="flex-shrink-0">
                       <img
-                        src={anime.poster_url || "https://readdy.ai/api/search-image?query=Anime%20poster%20default&width=60&height=80&seq=live-search&orientation=portrait"}
+                        src={anime.poster_url || '/assets/images/default-anime-poster.jpg'}
                         alt={anime.title}
                         className="w-12 h-16 object-cover object-top rounded-lg"
                         width={48}
